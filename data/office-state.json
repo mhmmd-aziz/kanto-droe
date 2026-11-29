@@ -1,0 +1,2705 @@
+{
+  "isRunningBatch": false,
+  "isPaused": false,
+  "activeJobId": null,
+  "activeBatchRemaining": 0,
+  "activeFloor": null,
+  "config": {
+    "officeName": "KANTOR AI · Affiliate Studio 3D",
+    "targetVideosPerDay": 30,
+    "videoDurationSec": 10,
+    "retryProbability": 0.45,
+    "revisionLoopProbability": 0.15,
+    "simSpeed": 1,
+    "executionMode": "simulation",
+    "orchestratorFramework": "built_in",
+    "autoResetMemoryPerCycle": true,
+    "antiShadowbanEnabled": true,
+    "idrPerUsd": 16000,
+    "geminiApiKey": "",
+    "anthropicApiKey": ""
+  },
+  "agents": {
+    "analisis": {
+      "id": "analisis",
+      "name": "Agen Analisis",
+      "role": "Product & Trend Hunter",
+      "deskLabel": "DESK 01 · ANALISIS",
+      "accentColor": "#06b6d4",
+      "modelId": "gemini-2.5-flash",
+      "systemPrompt": "Anda adalah Agen Analisis Affiliate. Gunakan Shopee/TikTok MCP untuk mengambil produk komisi tinggi, skor tren viral, spesifikasi utama, dan pain point audiens. Keluarkan JSON ringkas (3.000-5.000 token siklus).",
+      "skillIds": [],
+      "mcpServerIds": [
+        "shopee-tiktok-mcp"
+      ],
+      "memoryResetPerCycle": true,
+      "tokenRangeMin": 3000,
+      "tokenRangeMax": 5000,
+      "status": "idle",
+      "currentTask": "Brief dikirim ke Editor",
+      "currentContextTokens": 0,
+      "tokensUsedToday": 24715,
+      "cyclesCompletedToday": 6,
+      "revisionLoopsToday": 0
+    },
+    "editor": {
+      "id": "editor",
+      "name": "Agen Editor + Skill",
+      "role": "12-Panel Storyboard & Flow Producer",
+      "deskLabel": "DESK 02 · EDITOR + SKILL",
+      "accentColor": "#a855f7",
+      "modelId": "claude-3.7-sonnet",
+      "systemPrompt": "Anda adalah Agen Editor Kreatif. Muat skill Storyboard 12 Panel & Line-by-Line Subtitle. Racik prompt visual anti-distorsi 10 detik, panggil Google Flow MCP, dan tangani retry/rotasi akun otomatis bila kredit habis atau rate limit.",
+      "skillIds": [
+        "skill-storyboard-12-panel",
+        "skill-line-by-line-subtitle"
+      ],
+      "mcpServerIds": [
+        "google-flow-mcp"
+      ],
+      "memoryResetPerCycle": true,
+      "tokenRangeMin": 6000,
+      "tokenRangeMax": 10000,
+      "status": "idle",
+      "currentTask": "Video 10s siap di-upload",
+      "currentContextTokens": 0,
+      "tokensUsedToday": 42851,
+      "cyclesCompletedToday": 6,
+      "revisionLoopsToday": 0
+    },
+    "upload": {
+      "id": "upload",
+      "name": "Agen Upload",
+      "role": "Anti-Shadowban Distributor",
+      "deskLabel": "DESK 03 · UPLOAD",
+      "accentColor": "#10b981",
+      "modelId": "gemini-2.5-flash",
+      "systemPrompt": "Anda adalah Agen Upload Affiliate. Periksa hasil render Google Flow, buat caption unik & hashtag relevan, lalu panggil Affiliate Upload MCP dengan random delay anti-shadowban.",
+      "skillIds": [
+        "skill-anti-shadowban-upload"
+      ],
+      "mcpServerIds": [
+        "affiliate-upload-mcp"
+      ],
+      "memoryResetPerCycle": true,
+      "tokenRangeMin": 1200,
+      "tokenRangeMax": 1800,
+      "status": "idle",
+      "currentTask": "Upload sukses, laporan dikirim ke Manajer",
+      "currentContextTokens": 0,
+      "tokensUsedToday": 8592,
+      "cyclesCompletedToday": 6,
+      "revisionLoopsToday": 0
+    },
+    "manajer": {
+      "id": "manajer",
+      "name": "Agen Manajer",
+      "role": "QA, Cost Guard & Memory Resetter",
+      "deskLabel": "DESK 04 · MANAJER",
+      "accentColor": "#f59e0b",
+      "modelId": "gemini-2.5-flash",
+      "systemPrompt": "Anda adalah Manajer Kantor Virtual AI. Verifikasi QA siklus, batasi looping revisi, catat biaya token & kredit Flow, dan WAJIB eksekusi reset/clear memory context setiap selesai 1 video.",
+      "skillIds": [
+        "skill-manager-qa-memory"
+      ],
+      "mcpServerIds": [
+        "office-manager-mcp"
+      ],
+      "memoryResetPerCycle": true,
+      "tokenRangeMin": 800,
+      "tokenRangeMax": 1200,
+      "status": "idle",
+      "currentTask": "Target 6/30 video tercapai",
+      "currentContextTokens": 0,
+      "tokensUsedToday": 5864,
+      "cyclesCompletedToday": 6,
+      "revisionLoopsToday": 0
+    }
+  },
+  "skills": [
+    {
+      "id": "skill-storyboard-12-panel",
+      "name": "Storyboard 12 Panel (10 Detik Affiliate)",
+      "category": "storyboard",
+      "description": "Meracik prompt visual 12 panel super padat dalam durasi 10 detik (0.83 detik/panel) untuk Google Flow dengan anti-distorsi tangan & produk.",
+      "tokenFootprint": 2850,
+      "updatedAt": "2026-11-29T05:28:51.268Z",
+      "content": "# SKILL: Affiliate Video 12-Panel Storyboard (10 Seconds)\n\n## Tujuan\nMenghasilkan video pendek affiliate 10 detik yang sangat padat, high-retention, dan konversi tinggi untuk TikTok & Shopee Video.\n\n## Aturan Struktur 12 Panel (10 Detik Total)\n- Panel 1 (0.0s - 0.8s): **Visual Hook** — Close-up masalah nyata / ekspresi terkejut + produk muncul cepat.\n- Panel 2 (0.8s - 1.6s): **Pain Point** — Adegan problem yang bikin scroll berhenti.\n- Panel 3 (1.6s - 2.5s): **Product Reveal** — Transisi whip-pan ke produk hero dengan pencahayaan studio bersih.\n- Panel 4 (2.5s - 3.3s): **Feature Demo 1** — Demonstrasi fitur utama secara makro (hindari jari menutupi label).\n- Panel 5 (3.3s - 4.2s): **Feature Demo 2** — Uji ketahanan / tekstur / performa real-time.\n- Panel 6 (4.2s - 5.0s): **Before vs After** — Split frame kontras hasil pemakaian.\n- Panel 7 (5.0s - 5.8s): **Social Proof / Lifestyle** — Pemakaian di skenario harian estetik.\n- Panel 8 (5.8s - 6.7s): **Detail Close-Up** — Tekstur, port, atau material premium.\n- Panel 9 (6.7s - 7.5s): **Value Anchor** — Visual perbandingan hemat / bonus paket.\n- Panel 10 (7.5s - 8.3s): **Urgency Flash** — Keranjang kuning / badge promo berdenyut.\n- Panel 11 (8.3s - 9.2s): **Hero Pose** — Produk tampil utuh dengan angle 45 derajat stabil.\n- Panel 12 (9.2s - 10.0s): **CTA Endcard** — Panah ke keranjang kiri bawah + senyum yakin.\n\n## Aturan Anti-Distorsi Google Flow\n- Gunakan deskripsi posisi tangan yang jelas (\"holding gently by the lower base, five fingers visible naturally, product label sharp and undistorted\").\n- Hindari gerakan jari terlalu cepat di panel close-up.\n- Jika terdeteksi distorsi produk/tangan oleh QA, trigger retry otomatis dengan prompt kamera lebih stabil (tripod/dolly)."
+    },
+    {
+      "id": "skill-line-by-line-subtitle",
+      "name": "Dialog Padat & Line-by-Line Subtitle Sync",
+      "category": "subtitle",
+      "description": "Menyusun narasi voiceover padat max 28–34 kata per 10 detik dan subtitle baris-demi-baris sinkron per panel.",
+      "tokenFootprint": 1450,
+      "updatedAt": "2026-11-29T05:28:51.268Z",
+      "content": "# SKILL: Dense Affiliate Voiceover & Line-by-Line Subtitle\n\n## Aturan Penulisan\n1. Total durasi 10 detik = maksimal 30 kata bahasa Indonesia santai & punchy.\n2. Setiap panel (0.8s) maksimal 2–4 kata di layar agar terbaca dalam sepersekian detik.\n3. Gunakan pola **Hook -> Agitate -> Proof -> CTA Keranjang**.\n4. Jangan gunakan kata terlarang platform (\"jamin sembuh 100%\", \"gratis ongkir palsu\", klaim medis berlebihan).\n\n## Format Output Subtitle\n- Baris 1-2: Hook rasa penasaran (\"Serius masih gini?\")\n- Baris 3-8: Solusi + bukti visual cepat\n- Baris 9-12: Harga/promo & CTA (\"Cek keranjang kuning sekarang!\")"
+    },
+    {
+      "id": "skill-anti-shadowban-upload",
+      "name": "Anti-Shadowban Caption, Hashtag & Jitter Guard",
+      "category": "affiliate",
+      "description": "Menyusun caption unik non-repetitif dan mengatur interval random delay antar upload akun TikTok & Shopee.",
+      "tokenFootprint": 950,
+      "updatedAt": "2026-11-29T05:28:51.268Z",
+      "content": "# SKILL: Anti-Shadowban Distribution Guard\n\n## Aturan Keamanan Akun\n1. Variasikan struktur kalimat caption di setiap video agar tidak dianggap spam duplikat.\n2. Kombinasikan 2 hashtag broad + 2 hashtag niche + 1 hashtag produk spesifik.\n3. Wajib patuhi random delay jitter antar upload di akun yang sama (minimal 180s - 480s di produksi).\n4. Jangan pernah menembakkan 30 upload secara paralel serentak."
+    },
+    {
+      "id": "skill-manager-qa-memory",
+      "name": "Manajer QA & Mandatory Memory Reset Protocol",
+      "category": "qa",
+      "description": "Protokol verifikasi hasil render/upload serta pembersihan context window antar siklus video agar biaya token tetap datar.",
+      "tokenFootprint": 750,
+      "updatedAt": "2026-11-29T05:28:51.268Z",
+      "content": "# SKILL: Cycle QA & Context Window Reset\n\n## Checklist Penutup Siklus (Per 1 Video)\n1. Pastikan video 10 detik selesai tanpa distorsi visual fatal.\n2. Pastikan MCP Upload sukses mengembalikan upload_id & jitter aman.\n3. Hitung konsumsi token siklus & kredit Google Flow yang terpakai.\n4. **WAJIB**: Eksekusi tool `reset_agent_memory_context` pada akhir siklus sebelum video berikutnya dimulai agar riwayat 30 video tidak menumpuk di context window!"
+    }
+  ],
+  "flowAccounts": [
+    {
+      "id": "flow-01",
+      "label": "Flow Pool #01 (Primary)",
+      "email": "studio.flow01@kantor-ai.id",
+      "dailyLimit": 8,
+      "usedToday": 1,
+      "status": "active",
+      "cookieHealth": "valid",
+      "cooldownUntil": null,
+      "lastUsedAt": "2026-11-29T06:36:03.703Z",
+      "lastError": null,
+      "rotationsToday": 0
+    },
+    {
+      "id": "flow-02",
+      "label": "Flow Pool #02 (Alpha)",
+      "email": "studio.flow02@kantor-ai.id",
+      "dailyLimit": 8,
+      "usedToday": 0,
+      "status": "active",
+      "cookieHealth": "valid",
+      "cooldownUntil": null,
+      "lastUsedAt": null,
+      "lastError": null,
+      "rotationsToday": 0
+    },
+    {
+      "id": "flow-03",
+      "label": "Flow Pool #03 (Beta)",
+      "email": "studio.flow03@kantor-ai.id",
+      "dailyLimit": 9,
+      "usedToday": 0,
+      "status": "active",
+      "cookieHealth": "valid",
+      "cooldownUntil": null,
+      "lastUsedAt": null,
+      "lastError": null,
+      "rotationsToday": 0
+    },
+    {
+      "id": "flow-04",
+      "label": "Flow Pool #04 (Gamma)",
+      "email": "studio.flow04@kantor-ai.id",
+      "dailyLimit": 9,
+      "usedToday": 0,
+      "status": "active",
+      "cookieHealth": "valid",
+      "cooldownUntil": null,
+      "lastUsedAt": null,
+      "lastError": null,
+      "rotationsToday": 0
+    },
+    {
+      "id": "flow-05",
+      "label": "Flow Pool #05 (Delta)",
+      "email": "studio.flow05@kantor-ai.id",
+      "dailyLimit": 9,
+      "usedToday": 0,
+      "status": "active",
+      "cookieHealth": "valid",
+      "cooldownUntil": null,
+      "lastUsedAt": null,
+      "lastError": null,
+      "rotationsToday": 0
+    },
+    {
+      "id": "flow-06",
+      "label": "Flow Pool #06 (Backup A)",
+      "email": "studio.flow06@kantor-ai.id",
+      "dailyLimit": 9,
+      "usedToday": 0,
+      "status": "active",
+      "cookieHealth": "valid",
+      "cooldownUntil": null,
+      "lastUsedAt": null,
+      "lastError": null,
+      "rotationsToday": 0
+    },
+    {
+      "id": "flow-07",
+      "label": "Flow Pool #07 (Backup B)",
+      "email": "studio.flow07@kantor-ai.id",
+      "dailyLimit": 10,
+      "usedToday": 0,
+      "status": "active",
+      "cookieHealth": "valid",
+      "cooldownUntil": null,
+      "lastUsedAt": null,
+      "lastError": null,
+      "rotationsToday": 0
+    }
+  ],
+  "uploadAccounts": [
+    {
+      "id": "tt-acc-1",
+      "platform": "tiktok",
+      "handle": "@racun.tech.harian",
+      "enabled": true,
+      "minDelaySec": 180,
+      "maxDelaySec": 420,
+      "maxPerHour": 3,
+      "uploadedToday": 2,
+      "status": "ready",
+      "nextAllowedAt": null,
+      "lastUploadedAt": "2026-11-29T06:06:03.925Z"
+    },
+    {
+      "id": "tt-acc-2",
+      "platform": "tiktok",
+      "handle": "@spill.hemat.id",
+      "enabled": true,
+      "minDelaySec": 210,
+      "maxDelaySec": 480,
+      "maxPerHour": 3,
+      "uploadedToday": 1,
+      "status": "ready",
+      "nextAllowedAt": null,
+      "lastUploadedAt": "2026-11-29T05:39:27.566Z"
+    },
+    {
+      "id": "sp-acc-1",
+      "platform": "shopee",
+      "handle": "shopee.video.gadgetku",
+      "enabled": true,
+      "minDelaySec": 160,
+      "maxDelaySec": 360,
+      "maxPerHour": 4,
+      "uploadedToday": 2,
+      "status": "ready",
+      "nextAllowedAt": null,
+      "lastUploadedAt": "2026-11-29T06:36:09.328Z"
+    },
+    {
+      "id": "sp-acc-2",
+      "platform": "shopee",
+      "handle": "shopee.video.homecare",
+      "enabled": true,
+      "minDelaySec": 180,
+      "maxDelaySec": 390,
+      "maxPerHour": 4,
+      "uploadedToday": 1,
+      "status": "ready",
+      "nextAllowedAt": null,
+      "lastUploadedAt": "2026-11-29T05:42:50.641Z"
+    }
+  ],
+  "mcpServers": [
+    {
+      "id": "shopee-tiktok-mcp",
+      "name": "Shopee & TikTok Trends MCP",
+      "command": "npx tsx mcp-servers/shopee-tiktok-mcp.ts",
+      "scriptPath": "mcp-servers/shopee-tiktok-mcp.ts",
+      "transport": "stdio",
+      "connected": true,
+      "callsToday": 6,
+      "errorsToday": 0,
+      "avgLatencyMs": 244,
+      "lastCalledAt": "2026-11-29T06:35:59.551Z",
+      "tools": [
+        {
+          "name": "fetch_trending_affiliate_products",
+          "description": "Ambil daftar produk affiliate dengan skor viral & komisi tertinggi."
+        },
+        {
+          "name": "get_product_specs",
+          "description": "Ambil detail spesifikasi, pain points, dan harga promo terkini."
+        }
+      ]
+    },
+    {
+      "id": "google-flow-mcp",
+      "name": "Google Flow Pool & Video MCP",
+      "command": "npx tsx mcp-servers/google-flow-mcp.ts",
+      "scriptPath": "mcp-servers/google-flow-mcp.ts",
+      "transport": "stdio",
+      "connected": true,
+      "callsToday": 9,
+      "errorsToday": 0,
+      "avgLatencyMs": 1888,
+      "lastCalledAt": "2026-11-29T06:36:03.703Z",
+      "tools": [
+        {
+          "name": "generate_10s_video",
+          "description": "Render video 10 detik dari prompt 12-panel & auto-rotate jika kredit habis."
+        },
+        {
+          "name": "check_pool_credits",
+          "description": "Cek sisa kredit 7 akun Google Flow di rotation pool."
+        },
+        {
+          "name": "rotate_flow_account",
+          "description": "Rotasi paksa cookie/session token saat insufficient_credits atau rate_limit_exceeded."
+        }
+      ]
+    },
+    {
+      "id": "affiliate-upload-mcp",
+      "name": "Affiliate Upload & Anti-Shadowban MCP",
+      "command": "npx tsx mcp-servers/affiliate-upload-mcp.ts",
+      "scriptPath": "mcp-servers/affiliate-upload-mcp.ts",
+      "transport": "stdio",
+      "connected": true,
+      "callsToday": 6,
+      "errorsToday": 0,
+      "avgLatencyMs": 571,
+      "lastCalledAt": "2026-11-29T06:36:07.721Z",
+      "tools": [
+        {
+          "name": "check_shadowban_cooldown",
+          "description": "Validasi random delay jitter antar akun sebelum posting."
+        },
+        {
+          "name": "upload_affiliate_video",
+          "description": "Upload video 10 detik ke TikTok/Shopee Video dengan keranjang affiliate."
+        }
+      ]
+    },
+    {
+      "id": "office-manager-mcp",
+      "name": "Office Manager & Memory Reset MCP",
+      "command": "npx tsx mcp-servers/office-manager-mcp.ts",
+      "scriptPath": "mcp-servers/office-manager-mcp.ts",
+      "transport": "stdio",
+      "connected": true,
+      "callsToday": 6,
+      "errorsToday": 0,
+      "avgLatencyMs": 98,
+      "lastCalledAt": "2026-11-29T06:36:10.936Z",
+      "tools": [
+        {
+          "name": "verify_video_cycle",
+          "description": "Audit hasil render, caption, dan biaya token per siklus video."
+        },
+        {
+          "name": "reset_agent_memory_context",
+          "description": "Bersihkan context window seluruh agen setelah 1 video selesai."
+        }
+      ]
+    }
+  ],
+  "productCatalog": [
+    {
+      "id": "prod-01",
+      "productName": "Juicer Portable USB-C 6 Bilah Stainless",
+      "category": "Dapur & Rumah",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 89000,
+      "commissionPercent": 15,
+      "trendScore": 96,
+      "sellingPoints": [
+        "Baterai tahan 15x blend",
+        "Anti bocor seal silikon",
+        "Cuci otomatis 5 detik"
+      ]
+    },
+    {
+      "id": "prod-02",
+      "productName": "MagSafe Powerbank Ultra-Slim 10.000mAh",
+      "category": "Gadget & Aksesoris",
+      "sourcePlatform": "shopee",
+      "priceIdr": 179000,
+      "commissionPercent": 12,
+      "trendScore": 94,
+      "sellingPoints": [
+        "Magnet super kuat N52",
+        "Fast charge 22.5W",
+        "Tipis cuma 12mm"
+      ]
+    },
+    {
+      "id": "prod-03",
+      "productName": "Serum Niacinamide 10% + Vitamin C Glass Skin",
+      "category": "Skincare & Beauty",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 58000,
+      "commissionPercent": 20,
+      "trendScore": 98,
+      "sellingPoints": [
+        "Cerah dalam 7 hari",
+        "Tekstur cepat meresap",
+        "BPOM & non-lengket"
+      ]
+    },
+    {
+      "id": "prod-04",
+      "productName": "Vacuum Cleaner Mobil Wireless 12.000Pa",
+      "category": "Otomotif & Rumah",
+      "sourcePlatform": "shopee",
+      "priceIdr": 135000,
+      "commissionPercent": 14,
+      "trendScore": 91,
+      "sellingPoints": [
+        "Daya hisap badai 12kPa",
+        "Bisa mode blower debu",
+        "Filter HEPA cuci ulang"
+      ]
+    },
+    {
+      "id": "prod-05",
+      "productName": "TWS ANC Gaming Low-Latency LED Display",
+      "category": "Audio & Gadget",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 119000,
+      "commissionPercent": 16,
+      "trendScore": 93,
+      "sellingPoints": [
+        "Active Noise Cancelling",
+        "Baterai total 36 jam",
+        "Delay 40ms ultra rendah"
+      ]
+    },
+    {
+      "id": "prod-06",
+      "productName": "Lampu Meja Monitor LED Bar RGB Touch Control",
+      "category": "Setup Meja Kerja",
+      "sourcePlatform": "shopee",
+      "priceIdr": 149000,
+      "commissionPercent": 13,
+      "trendScore": 89,
+      "sellingPoints": [
+        "Anti silau layar monitor",
+        "3 mode suhu warna",
+        "Backlight RGB estetik"
+      ]
+    },
+    {
+      "id": "prod-07",
+      "productName": "Kipas Leher Portable Bladeless Silent Cooling",
+      "category": "Travel & Lifestyle",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 79000,
+      "commissionPercent": 18,
+      "trendScore": 95,
+      "sellingPoints": [
+        "Aman tidak nyangkut rambut",
+        "360 derajat angin sejuk",
+        "Hening di bawah 25dB"
+      ]
+    },
+    {
+      "id": "prod-08",
+      "productName": "Dispenser Sabun Otomatis Sensor Foam",
+      "category": "Rumah Estetik",
+      "sourcePlatform": "shopee",
+      "priceIdr": 68000,
+      "commissionPercent": 15,
+      "trendScore": 88,
+      "sellingPoints": [
+        "Sensor IR 0.25 detik",
+        "Busa lembut hemat sabun",
+        "Rechargeable USB-C"
+      ]
+    },
+    {
+      "id": "prod-09",
+      "productName": "Catokan Rambut Mini Ceramic Cordless",
+      "category": "Beauty Tools",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 125000,
+      "commissionPercent": 17,
+      "trendScore": 92,
+      "sellingPoints": [
+        "Panas dalam 20 detik",
+        "Muat masuk tas kecil",
+        "Pelapis keramik anti kusut"
+      ]
+    },
+    {
+      "id": "prod-10",
+      "productName": "Smartwatch AMOLED Calling & Strap Magnet",
+      "category": "Wearables",
+      "sourcePlatform": "shopee",
+      "priceIdr": 229000,
+      "commissionPercent": 11,
+      "trendScore": 90,
+      "sellingPoints": [
+        "Layar AMOLED tajam",
+        "Tahan air IP68",
+        "Bisa angkat telepon"
+      ]
+    },
+    {
+      "id": "prod-11",
+      "productName": "Mop Pel Lantai Peras Otomatis Microfiber",
+      "category": "Kebersihan Rumah",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 95000,
+      "commissionPercent": 15,
+      "trendScore": 87,
+      "sellingPoints": [
+        "Tangan tetap kering bersih",
+        "Putar 360 sudut sempit",
+        "Kain microfiber tebal"
+      ]
+    },
+    {
+      "id": "prod-12",
+      "productName": "Tripod Tongsis Selfie 1.7m + Remote Bluetooth",
+      "category": "Konten Kreator",
+      "sourcePlatform": "shopee",
+      "priceIdr": 84000,
+      "commissionPercent": 16,
+      "trendScore": 93,
+      "sellingPoints": [
+        "Tinggi maksimal 170cm",
+        "Kaki 4 stabil anti goyang",
+        "Remote Bluetooth 10m"
+      ]
+    },
+    {
+      "id": "prod-13",
+      "productName": "Botol Minum Insulated Stainless 1L Sedotan",
+      "category": "Olahraga & Lifestyle",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 109000,
+      "commissionPercent": 14,
+      "trendScore": 91,
+      "sellingPoints": [
+        "Dingin tahan 24 jam",
+        "Anti embun di luar",
+        "Warna pastel aesthetic"
+      ]
+    },
+    {
+      "id": "prod-14",
+      "productName": "Keyboard Mechanical Wireless 75% Hot-Swap",
+      "category": "Setup Meja Kerja",
+      "sourcePlatform": "shopee",
+      "priceIdr": 289000,
+      "commissionPercent": 10,
+      "trendScore": 94,
+      "sellingPoints": [
+        "Suara creamy thocky",
+        "Tri-mode Bluetooth/2.4G",
+        "Switch bisa diganti"
+      ]
+    },
+    {
+      "id": "prod-15",
+      "productName": "Sunscreen Mist SPF 50 PA++++ Anti Whitecast",
+      "category": "Skincare & Beauty",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 64000,
+      "commissionPercent": 22,
+      "trendScore": 97,
+      "sellingPoints": [
+        "Reapply di atas makeup",
+        "Tidak perih di mata",
+        "Ringan seperti air"
+      ]
+    },
+    {
+      "id": "prod-16",
+      "productName": "Rak Bumbu Dapur Putar 360 Anti Karat",
+      "category": "Dapur & Rumah",
+      "sourcePlatform": "shopee",
+      "priceIdr": 55000,
+      "commissionPercent": 16,
+      "trendScore": 86,
+      "sellingPoints": [
+        "Hemat ruang kabinet",
+        "Putaran halus bearing baja",
+        "Material tebal kokoh"
+      ]
+    },
+    {
+      "id": "prod-17",
+      "productName": "Mic Wireless Clip-On Dual Channel Type-C",
+      "category": "Konten Kreator",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 112000,
+      "commissionPercent": 18,
+      "trendScore": 95,
+      "sellingPoints": [
+        "Noise reduction otomatis",
+        "Plug and play tanpa app",
+        "Jarak jangkau 20m"
+      ]
+    },
+    {
+      "id": "prod-18",
+      "productName": "Pembersih Sepatu Foam Tanpa Bilas + Sikat",
+      "category": "Fashion Care",
+      "sourcePlatform": "shopee",
+      "priceIdr": 45000,
+      "commissionPercent": 20,
+      "trendScore": 89,
+      "sellingPoints": [
+        "Bersih dalam 2 menit",
+        "Aman untuk suede/kanvas",
+        "Aroma segar lemon"
+      ]
+    },
+    {
+      "id": "prod-19",
+      "productName": "Teko Listrik Lipat Silikon Portable Travel",
+      "category": "Travel & Lifestyle",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 118000,
+      "commissionPercent": 14,
+      "trendScore": 88,
+      "sellingPoints": [
+        "Muat koper kabin",
+        "Matikan otomatis saat mendidih",
+        "Food grade silikon"
+      ]
+    },
+    {
+      "id": "prod-20",
+      "productName": "Holder HP Magnetik Mobil Dashboard Rotasi",
+      "category": "Otomotif",
+      "sourcePlatform": "shopee",
+      "priceIdr": 49000,
+      "commissionPercent": 18,
+      "trendScore": 90,
+      "sellingPoints": [
+        "Tempel kuat jalan bergelombang",
+        "Lipat ringkas saat tak dipakai",
+        "Universal semua HP"
+      ]
+    },
+    {
+      "id": "prod-21",
+      "productName": "Lip Tint Velvet Matte Transferproof 6 Shades",
+      "category": "Skincare & Beauty",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 42000,
+      "commissionPercent": 24,
+      "trendScore": 96,
+      "sellingPoints": [
+        "Tahan makan berminyak",
+        "Tidak bikin bibir kering",
+        "Pigmentasi sekali oles"
+      ]
+    },
+    {
+      "id": "prod-22",
+      "productName": "Timbangan Kopi Digital Timer Akurasi 0.1g",
+      "category": "Dapur & Rumah",
+      "sourcePlatform": "shopee",
+      "priceIdr": 99000,
+      "commissionPercent": 15,
+      "trendScore": 87,
+      "sellingPoints": [
+        "Sensor presisi 0.1 gram",
+        "Timer pour-over built-in",
+        "Silicone pad tahan panas"
+      ]
+    },
+    {
+      "id": "prod-23",
+      "productName": "Senter Kepala LED Super Terang Zoom USB",
+      "category": "Outdoor & Darurat",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 65000,
+      "commissionPercent": 17,
+      "trendScore": 85,
+      "sellingPoints": [
+        "Sorot hingga 300 meter",
+        "Tahan hujan IPX5",
+        "Bisa jadi powerbank darurat"
+      ]
+    },
+    {
+      "id": "prod-24",
+      "productName": "Organizer Kabel Meja Bawah Desk Tray Besi",
+      "category": "Setup Meja Kerja",
+      "sourcePlatform": "shopee",
+      "priceIdr": 74000,
+      "commissionPercent": 14,
+      "trendScore": 88,
+      "sellingPoints": [
+        "Pasang tanpa bor meja",
+        "Menampung stopkontak besar",
+        "Meja langsung rapi"
+      ]
+    },
+    {
+      "id": "prod-25",
+      "productName": "Parfum Mobil Aroma Kopi & Vanilla Luxury",
+      "category": "Otomotif",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 39000,
+      "commissionPercent": 22,
+      "trendScore": 92,
+      "sellingPoints": [
+        "Tahan hingga 60 hari",
+        "Botol kaca aesthetic",
+        "Hilangkan bau apek AC"
+      ]
+    },
+    {
+      "id": "prod-26",
+      "productName": "Stand Laptop Aluminium Lipat Ergonomis",
+      "category": "Setup Meja Kerja",
+      "sourcePlatform": "shopee",
+      "priceIdr": 79000,
+      "commissionPercent": 15,
+      "trendScore": 91,
+      "sellingPoints": [
+        "Beban kuat hingga 15kg",
+        "Anti leher pegal",
+        "Sirkulasi udara laptop adem"
+      ]
+    },
+    {
+      "id": "prod-27",
+      "productName": "Hair Dryer Ionic Cepat Kering Low Watt 800W",
+      "category": "Beauty Tools",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 139000,
+      "commissionPercent": 15,
+      "trendScore": 93,
+      "sellingPoints": [
+        "Rambut halus bebas frizz",
+        "Aman listrik kosan 900VA",
+        "Angin kencang stabil"
+      ]
+    },
+    {
+      "id": "prod-28",
+      "productName": "Kotak Penyimpanan Sepatu Transparan Magnet",
+      "category": "Rumah Estetik",
+      "sourcePlatform": "shopee",
+      "priceIdr": 59000,
+      "commissionPercent": 16,
+      "trendScore": 89,
+      "sellingPoints": [
+        "Pintu akrilik magnet jernih",
+        "Bisa ditumpuk kokoh",
+        "Muat sneakers size 45"
+      ]
+    },
+    {
+      "id": "prod-29",
+      "productName": "Charger GaN 65W 3-Port Fast Charging PD",
+      "category": "Gadget & Aksesoris",
+      "sourcePlatform": "tiktok",
+      "priceIdr": 169000,
+      "commissionPercent": 13,
+      "trendScore": 94,
+      "sellingPoints": [
+        "Cas laptop + 2 HP sekaligus",
+        "Ukuran mini tidak panas",
+        "Proteksi overcharge"
+      ]
+    },
+    {
+      "id": "prod-30",
+      "productName": "Cermin Rias LED Meja Touch Dimmer Rechargeable",
+      "category": "Beauty Tools",
+      "sourcePlatform": "shopee",
+      "priceIdr": 82000,
+      "commissionPercent": 17,
+      "trendScore": 91,
+      "sellingPoints": [
+        "3 warna cahaya natural",
+        "Sudut kemiringan fleksibel",
+        "Bisa lipat bawa traveling"
+      ]
+    }
+  ],
+  "jobs": [
+    {
+      "id": "vid-mx1gtubf-jmho",
+      "cycleNumber": 6,
+      "productName": "Lampu Meja Monitor LED Bar RGB Touch Control",
+      "category": "Setup Meja Kerja",
+      "sourcePlatform": "shopee",
+      "targetPlatform": "shopee",
+      "priceIdr": 149000,
+      "commissionPercent": 13,
+      "trendScore": 89,
+      "status": "completed",
+      "currentAgent": null,
+      "generationAttempts": 1,
+      "revisionLoops": 0,
+      "flowAccountUsed": "Flow Pool #01 (Primary)",
+      "uploadAccountUsed": "SHOPEE (shopee.video.gadgetku)",
+      "uploadDelaySec": 185,
+      "durationSec": 10,
+      "tokens": {
+        "analisis": 4744,
+        "editor": 6362,
+        "upload": 1377,
+        "manajer": 921,
+        "total": 13404
+      },
+      "costUsd": 0.04396,
+      "storyboard": [
+        {
+          "panel": 1,
+          "timeRange": "0.0s-0.8s",
+          "visualPrompt": "Close-up masalah harian sebelum pakai produk, pencahayaan dramatis",
+          "camera": "Whip-zoom in",
+          "dialogue": "Masih ribet tiap hari gini?",
+          "subtitleLine": "MASIH RIBET GINI?"
+        },
+        {
+          "panel": 2,
+          "timeRange": "0.8s-1.6s",
+          "visualPrompt": "Ekspresi frustrasi ringan dengan alat lama yang berantakan",
+          "camera": "Handheld tight",
+          "dialogue": "Boros waktu dan tenaga!",
+          "subtitleLine": "BOROS WAKTU!"
+        },
+        {
+          "panel": 3,
+          "timeRange": "1.6s-2.5s",
+          "visualPrompt": "Hero reveal Lampu Meja Monitor LED Bar RGB Touch Control di meja studio bersih berlatar neon lembut",
+          "camera": "Orbital pan 45°",
+          "dialogue": "Kenalin Lampu viral!",
+          "subtitleLine": "SOLUSI VIRALNYA"
+        },
+        {
+          "panel": 4,
+          "timeRange": "2.5s-3.3s",
+          "visualPrompt": "Demo makro fitur 1: Anti silau layar monitor, tangan memegang bagian bawah dengan 5 jari natural",
+          "camera": "Macro dolly stable",
+          "dialogue": "Anti silau layar monitor",
+          "subtitleLine": "ANTI SILAU LAYAR MONITOR"
+        },
+        {
+          "panel": 5,
+          "timeRange": "3.3s-4.2s",
+          "visualPrompt": "Demo real-time fitur 2: 3 mode suhu warna, detail produk tajam tanpa blur",
+          "camera": "Slider lateral",
+          "dialogue": "3 mode suhu warna",
+          "subtitleLine": "3 MODE SUHU WARNA"
+        },
+        {
+          "panel": 6,
+          "timeRange": "4.2s-5.0s",
+          "visualPrompt": "Split screen Before vs After hasil penggunaan nyata yang rapi",
+          "camera": "Static locked",
+          "dialogue": "Bedanya langsung kelihatan!",
+          "subtitleLine": "LIHAT BEDANYA"
+        },
+        {
+          "panel": 7,
+          "timeRange": "5.0s-5.8s",
+          "visualPrompt": "Lifestyle shot dipakai santai di kamar/kantor modern estetik",
+          "camera": "Smooth push-in",
+          "dialogue": "Enak banget dipakai harian",
+          "subtitleLine": "NYAMAN HARIAN"
+        },
+        {
+          "panel": 8,
+          "timeRange": "5.8s-6.7s",
+          "visualPrompt": "Close-up material & finishing premium Lampu Meja Monitor LED Bar RGB Touch Control",
+          "camera": "Macro 60mm",
+          "dialogue": "Plus backlight rgb estetik",
+          "subtitleLine": "DETAIL PREMIUM"
+        },
+        {
+          "panel": 9,
+          "timeRange": "6.7s-7.5s",
+          "visualPrompt": "Visual perbandingan hemat biaya dengan badge harga promo",
+          "camera": "Quick cut",
+          "dialogue": "Cuma Rp149 ribuan aja",
+          "subtitleLine": "CUMA 149RB!"
+        },
+        {
+          "panel": 10,
+          "timeRange": "7.5s-8.3s",
+          "visualPrompt": "Animasi keranjang kuning / Shopee tag berdenyut di sudut frame",
+          "camera": "Zoom pulse",
+          "dialogue": "Stok promo lagi rebutan!",
+          "subtitleLine": "STOK TERBATAS"
+        },
+        {
+          "panel": 11,
+          "timeRange": "8.3s-9.2s",
+          "visualPrompt": "Produk Lampu Meja Monitor LED Bar RGB Touch Control berdiri tegak hero shot 45 derajat pencahayaan rim",
+          "camera": "Slow orbit",
+          "dialogue": "Mumpung diskon masih aktif",
+          "subtitleLine": "DISKON AKTIF"
+        },
+        {
+          "panel": 12,
+          "timeRange": "9.2s-10.0s",
+          "visualPrompt": "Endcard senyum kreator menunjuk ikon keranjang kiri bawah",
+          "camera": "Static clean",
+          "dialogue": "Cek keranjang sekarang ya!",
+          "subtitleLine": "KLIK KERANJANG!"
+        }
+      ],
+      "caption": "Jangan skip kalau butuh lampu meja monitor led bar rgb touch control! Lagi promo Rp149.000 di keranjang 👇",
+      "hashtags": [
+        "#racuntiktok",
+        "#shopeeaffiliate",
+        "#affiliatemarketing",
+        "#setup"
+      ],
+      "errorMessage": null,
+      "createdAt": "2026-11-29T06:35:59.547Z",
+      "completedAt": "2026-11-29T06:36:12.540Z",
+      "logs": [
+        {
+          "timestamp": "2026-11-29T06:36:01.473Z",
+          "agent": "analisis",
+          "level": "info",
+          "message": "Data produk & tren diambil via shopee-tiktok-mcp (4,744 tok, Skor Tren 89/100)."
+        },
+        {
+          "timestamp": "2026-11-29T06:36:03.695Z",
+          "agent": "editor",
+          "level": "info",
+          "message": "Storyboard 12 panel & line-by-line subtitle selesai (2 skill dimuat)."
+        },
+        {
+          "timestamp": "2026-11-29T06:36:06.112Z",
+          "agent": "mcp",
+          "level": "success",
+          "message": "Google Flow render 10s berhasil via Flow Pool #01 (Primary) (Sisa kredit akun: 7/8)."
+        },
+        {
+          "timestamp": "2026-11-29T06:36:09.328Z",
+          "agent": "upload",
+          "level": "success",
+          "message": "Terupload ke SHOPEE (shopee.video.gadgetku) setelah random delay 185s (1,377 tok)."
+        },
+        {
+          "timestamp": "2026-11-29T06:36:10.936Z",
+          "agent": "manajer",
+          "level": "success",
+          "message": "QA LULUS & Memory Context Reset dieksekusi! Total siklus: 13,404 tok ($0.0440)."
+        }
+      ]
+    },
+    {
+      "id": "vid-mx1fr59x-ttg6",
+      "cycleNumber": 5,
+      "productName": "TWS ANC Gaming Low-Latency LED Display",
+      "category": "Audio & Gadget",
+      "sourcePlatform": "tiktok",
+      "targetPlatform": "tiktok",
+      "priceIdr": 119000,
+      "commissionPercent": 16,
+      "trendScore": 93,
+      "status": "completed",
+      "currentAgent": null,
+      "generationAttempts": 1,
+      "revisionLoops": 0,
+      "flowAccountUsed": "Flow Pool #01 (Primary)",
+      "uploadAccountUsed": "TIKTOK (@racun.tech.harian)",
+      "uploadDelaySec": 218,
+      "durationSec": 10,
+      "tokens": {
+        "analisis": 3698,
+        "editor": 7486,
+        "upload": 1356,
+        "manajer": 812,
+        "total": 13352
+      },
+      "costUsd": 0.05052,
+      "storyboard": [
+        {
+          "panel": 1,
+          "timeRange": "0.0s-0.8s",
+          "visualPrompt": "Close-up masalah harian sebelum pakai produk, pencahayaan dramatis",
+          "camera": "Whip-zoom in",
+          "dialogue": "Masih ribet tiap hari gini?",
+          "subtitleLine": "MASIH RIBET GINI?"
+        },
+        {
+          "panel": 2,
+          "timeRange": "0.8s-1.6s",
+          "visualPrompt": "Ekspresi frustrasi ringan dengan alat lama yang berantakan",
+          "camera": "Handheld tight",
+          "dialogue": "Boros waktu dan tenaga!",
+          "subtitleLine": "BOROS WAKTU!"
+        },
+        {
+          "panel": 3,
+          "timeRange": "1.6s-2.5s",
+          "visualPrompt": "Hero reveal TWS ANC Gaming Low-Latency LED Display di meja studio bersih berlatar neon lembut",
+          "camera": "Orbital pan 45°",
+          "dialogue": "Kenalin TWS viral!",
+          "subtitleLine": "SOLUSI VIRALNYA"
+        },
+        {
+          "panel": 4,
+          "timeRange": "2.5s-3.3s",
+          "visualPrompt": "Demo makro fitur 1: Active Noise Cancelling, tangan memegang bagian bawah dengan 5 jari natural",
+          "camera": "Macro dolly stable",
+          "dialogue": "Active Noise Cancelling",
+          "subtitleLine": "ACTIVE NOISE CANCELLING"
+        },
+        {
+          "panel": 5,
+          "timeRange": "3.3s-4.2s",
+          "visualPrompt": "Demo real-time fitur 2: Baterai total 36 jam, detail produk tajam tanpa blur",
+          "camera": "Slider lateral",
+          "dialogue": "Baterai total 36 jam",
+          "subtitleLine": "BATERAI TOTAL 36 JAM"
+        },
+        {
+          "panel": 6,
+          "timeRange": "4.2s-5.0s",
+          "visualPrompt": "Split screen Before vs After hasil penggunaan nyata yang rapi",
+          "camera": "Static locked",
+          "dialogue": "Bedanya langsung kelihatan!",
+          "subtitleLine": "LIHAT BEDANYA"
+        },
+        {
+          "panel": 7,
+          "timeRange": "5.0s-5.8s",
+          "visualPrompt": "Lifestyle shot dipakai santai di kamar/kantor modern estetik",
+          "camera": "Smooth push-in",
+          "dialogue": "Enak banget dipakai harian",
+          "subtitleLine": "NYAMAN HARIAN"
+        },
+        {
+          "panel": 8,
+          "timeRange": "5.8s-6.7s",
+          "visualPrompt": "Close-up material & finishing premium TWS ANC Gaming Low-Latency LED Display",
+          "camera": "Macro 60mm",
+          "dialogue": "Plus delay 40ms ultra rendah",
+          "subtitleLine": "DETAIL PREMIUM"
+        },
+        {
+          "panel": 9,
+          "timeRange": "6.7s-7.5s",
+          "visualPrompt": "Visual perbandingan hemat biaya dengan badge harga promo",
+          "camera": "Quick cut",
+          "dialogue": "Cuma Rp119 ribuan aja",
+          "subtitleLine": "CUMA 119RB!"
+        },
+        {
+          "panel": 10,
+          "timeRange": "7.5s-8.3s",
+          "visualPrompt": "Animasi keranjang kuning / Shopee tag berdenyut di sudut frame",
+          "camera": "Zoom pulse",
+          "dialogue": "Stok promo lagi rebutan!",
+          "subtitleLine": "STOK TERBATAS"
+        },
+        {
+          "panel": 11,
+          "timeRange": "8.3s-9.2s",
+          "visualPrompt": "Produk TWS ANC Gaming Low-Latency LED Display berdiri tegak hero shot 45 derajat pencahayaan rim",
+          "camera": "Slow orbit",
+          "dialogue": "Mumpung diskon masih aktif",
+          "subtitleLine": "DISKON AKTIF"
+        },
+        {
+          "panel": 12,
+          "timeRange": "9.2s-10.0s",
+          "visualPrompt": "Endcard senyum kreator menunjuk ikon keranjang kiri bawah",
+          "camera": "Static clean",
+          "dialogue": "Cek keranjang sekarang ya!",
+          "subtitleLine": "KLIK KERANJANG!"
+        }
+      ],
+      "caption": "Jangan skip kalau butuh tws anc gaming low-latency led display! Lagi promo Rp119.000 di keranjang 👇",
+      "hashtags": [
+        "#racuntiktok",
+        "#shopeeaffiliate",
+        "#affiliatemarketing",
+        "#audio"
+      ],
+      "errorMessage": null,
+      "createdAt": "2026-11-29T06:05:54.165Z",
+      "completedAt": "2026-11-29T06:06:07.145Z",
+      "logs": [
+        {
+          "timestamp": "2026-11-29T06:05:56.098Z",
+          "agent": "analisis",
+          "level": "info",
+          "message": "Data produk & tren diambil via shopee-tiktok-mcp (3,698 tok, Skor Tren 93/100)."
+        },
+        {
+          "timestamp": "2026-11-29T06:05:58.303Z",
+          "agent": "editor",
+          "level": "info",
+          "message": "Storyboard 12 panel & line-by-line subtitle selesai (2 skill dimuat)."
+        },
+        {
+          "timestamp": "2026-11-29T06:06:00.704Z",
+          "agent": "mcp",
+          "level": "success",
+          "message": "Google Flow render 10s berhasil via Flow Pool #01 (Primary) (Sisa kredit akun: 6/8)."
+        },
+        {
+          "timestamp": "2026-11-29T06:06:03.925Z",
+          "agent": "upload",
+          "level": "success",
+          "message": "Terupload ke TIKTOK (@racun.tech.harian) setelah random delay 218s (1,356 tok)."
+        },
+        {
+          "timestamp": "2026-11-29T06:06:05.539Z",
+          "agent": "manajer",
+          "level": "success",
+          "message": "QA LULUS & Memory Context Reset dieksekusi! Total siklus: 13,352 tok ($0.0505)."
+        }
+      ]
+    },
+    {
+      "id": "vid-mx1exadl-osce",
+      "cycleNumber": 4,
+      "productName": "Vacuum Cleaner Mobil Wireless 12.000Pa",
+      "category": "Otomotif & Rumah",
+      "sourcePlatform": "shopee",
+      "targetPlatform": "shopee",
+      "priceIdr": 135000,
+      "commissionPercent": 14,
+      "trendScore": 91,
+      "status": "completed",
+      "currentAgent": null,
+      "generationAttempts": 1,
+      "revisionLoops": 0,
+      "flowAccountUsed": "Flow Pool #01 (Primary)",
+      "uploadAccountUsed": "SHOPEE (shopee.video.homecare)",
+      "uploadDelaySec": 360,
+      "durationSec": 10,
+      "tokens": {
+        "analisis": 4971,
+        "editor": 8414,
+        "upload": 1636,
+        "manajer": 858,
+        "total": 15879
+      },
+      "costUsd": 0.05722,
+      "storyboard": [
+        {
+          "panel": 1,
+          "timeRange": "0.0s-0.8s",
+          "visualPrompt": "Close-up masalah harian sebelum pakai produk, pencahayaan dramatis",
+          "camera": "Whip-zoom in",
+          "dialogue": "Masih ribet tiap hari gini?",
+          "subtitleLine": "MASIH RIBET GINI?"
+        },
+        {
+          "panel": 2,
+          "timeRange": "0.8s-1.6s",
+          "visualPrompt": "Ekspresi frustrasi ringan dengan alat lama yang berantakan",
+          "camera": "Handheld tight",
+          "dialogue": "Boros waktu dan tenaga!",
+          "subtitleLine": "BOROS WAKTU!"
+        },
+        {
+          "panel": 3,
+          "timeRange": "1.6s-2.5s",
+          "visualPrompt": "Hero reveal Vacuum Cleaner Mobil Wireless 12.000Pa di meja studio bersih berlatar neon lembut",
+          "camera": "Orbital pan 45°",
+          "dialogue": "Kenalin Vacuum viral!",
+          "subtitleLine": "SOLUSI VIRALNYA"
+        },
+        {
+          "panel": 4,
+          "timeRange": "2.5s-3.3s",
+          "visualPrompt": "Demo makro fitur 1: Daya hisap badai 12kPa, tangan memegang bagian bawah dengan 5 jari natural",
+          "camera": "Macro dolly stable",
+          "dialogue": "Daya hisap badai 12kPa",
+          "subtitleLine": "DAYA HISAP BADAI 12KPA"
+        },
+        {
+          "panel": 5,
+          "timeRange": "3.3s-4.2s",
+          "visualPrompt": "Demo real-time fitur 2: Bisa mode blower debu, detail produk tajam tanpa blur",
+          "camera": "Slider lateral",
+          "dialogue": "Bisa mode blower debu",
+          "subtitleLine": "BISA MODE BLOWER DEBU"
+        },
+        {
+          "panel": 6,
+          "timeRange": "4.2s-5.0s",
+          "visualPrompt": "Split screen Before vs After hasil penggunaan nyata yang rapi",
+          "camera": "Static locked",
+          "dialogue": "Bedanya langsung kelihatan!",
+          "subtitleLine": "LIHAT BEDANYA"
+        },
+        {
+          "panel": 7,
+          "timeRange": "5.0s-5.8s",
+          "visualPrompt": "Lifestyle shot dipakai santai di kamar/kantor modern estetik",
+          "camera": "Smooth push-in",
+          "dialogue": "Enak banget dipakai harian",
+          "subtitleLine": "NYAMAN HARIAN"
+        },
+        {
+          "panel": 8,
+          "timeRange": "5.8s-6.7s",
+          "visualPrompt": "Close-up material & finishing premium Vacuum Cleaner Mobil Wireless 12.000Pa",
+          "camera": "Macro 60mm",
+          "dialogue": "Plus filter hepa cuci ulang",
+          "subtitleLine": "DETAIL PREMIUM"
+        },
+        {
+          "panel": 9,
+          "timeRange": "6.7s-7.5s",
+          "visualPrompt": "Visual perbandingan hemat biaya dengan badge harga promo",
+          "camera": "Quick cut",
+          "dialogue": "Cuma Rp135 ribuan aja",
+          "subtitleLine": "CUMA 135RB!"
+        },
+        {
+          "panel": 10,
+          "timeRange": "7.5s-8.3s",
+          "visualPrompt": "Animasi keranjang kuning / Shopee tag berdenyut di sudut frame",
+          "camera": "Zoom pulse",
+          "dialogue": "Stok promo lagi rebutan!",
+          "subtitleLine": "STOK TERBATAS"
+        },
+        {
+          "panel": 11,
+          "timeRange": "8.3s-9.2s",
+          "visualPrompt": "Produk Vacuum Cleaner Mobil Wireless 12.000Pa berdiri tegak hero shot 45 derajat pencahayaan rim",
+          "camera": "Slow orbit",
+          "dialogue": "Mumpung diskon masih aktif",
+          "subtitleLine": "DISKON AKTIF"
+        },
+        {
+          "panel": 12,
+          "timeRange": "9.2s-10.0s",
+          "visualPrompt": "Endcard senyum kreator menunjuk ikon keranjang kiri bawah",
+          "camera": "Static clean",
+          "dialogue": "Cek keranjang sekarang ya!",
+          "subtitleLine": "KLIK KERANJANG 👇"
+        }
+      ],
+      "caption": "Jangan skip kalau butuh vacuum cleaner mobil wireless 12.000pa! Lagi promo Rp135.000 di keranjang 👇",
+      "hashtags": [
+        "#racuntiktok",
+        "#shopeeaffiliate",
+        "#affiliatemarketing",
+        "#otomotif"
+      ],
+      "errorMessage": null,
+      "createdAt": "2026-11-29T05:42:41.097Z",
+      "completedAt": "2026-11-29T05:42:53.060Z",
+      "logs": [
+        {
+          "timestamp": "2026-11-29T05:42:43.013Z",
+          "agent": "analisis",
+          "level": "info",
+          "message": "Data produk & tren diambil via shopee-tiktok-mcp (4,971 tok, Skor Tren 91/100)."
+        },
+        {
+          "timestamp": "2026-11-29T05:42:45.221Z",
+          "agent": "editor",
+          "level": "info",
+          "message": "Storyboard 12 panel & line-by-line subtitle selesai (2 skill dimuat)."
+        },
+        {
+          "timestamp": "2026-11-29T05:42:47.626Z",
+          "agent": "mcp",
+          "level": "success",
+          "message": "Google Flow render 10s berhasil via Flow Pool #01 (Primary) (Sisa kredit akun: 7/8)."
+        },
+        {
+          "timestamp": "2026-11-29T05:42:50.642Z",
+          "agent": "upload",
+          "level": "success",
+          "message": "Terupload ke SHOPEE (shopee.video.homecare) setelah random delay 360s (1,636 tok)."
+        },
+        {
+          "timestamp": "2026-11-29T05:42:51.751Z",
+          "agent": "manajer",
+          "level": "success",
+          "message": "QA LULUS & Memory Context Reset dieksekusi! Total siklus: 15,879 tok ($0.0572)."
+        }
+      ]
+    },
+    {
+      "id": "vid-mx1esupn-h1ym",
+      "cycleNumber": 3,
+      "productName": "Serum Niacinamide 10% + Vitamin C Glass Skin",
+      "category": "Skincare & Beauty",
+      "sourcePlatform": "tiktok",
+      "targetPlatform": "tiktok",
+      "priceIdr": 58000,
+      "commissionPercent": 20,
+      "trendScore": 98,
+      "status": "completed",
+      "currentAgent": null,
+      "generationAttempts": 2,
+      "revisionLoops": 0,
+      "flowAccountUsed": "Flow Pool #01 (Primary)",
+      "uploadAccountUsed": "TIKTOK (@spill.hemat.id)",
+      "uploadDelaySec": 385,
+      "durationSec": 10,
+      "tokens": {
+        "analisis": 4916,
+        "editor": 6141,
+        "upload": 1457,
+        "manajer": 970,
+        "total": 13484
+      },
+      "costUsd": 0.07153,
+      "storyboard": [
+        {
+          "panel": 1,
+          "timeRange": "0.0s-0.8s",
+          "visualPrompt": "Close-up masalah harian sebelum pakai produk, pencahayaan dramatis",
+          "camera": "Whip-zoom in",
+          "dialogue": "Masih ribet tiap hari gini?",
+          "subtitleLine": "MASIH RIBET GINI?"
+        },
+        {
+          "panel": 2,
+          "timeRange": "0.8s-1.6s",
+          "visualPrompt": "Ekspresi frustrasi ringan dengan alat lama yang berantakan",
+          "camera": "Handheld tight",
+          "dialogue": "Boros waktu dan tenaga!",
+          "subtitleLine": "BOROS WAKTU!"
+        },
+        {
+          "panel": 3,
+          "timeRange": "1.6s-2.5s",
+          "visualPrompt": "Hero reveal Serum Niacinamide 10% + Vitamin C Glass Skin di meja studio bersih berlatar neon lembut",
+          "camera": "Orbital pan 45°",
+          "dialogue": "Kenalin Serum viral!",
+          "subtitleLine": "SOLUSI VIRALNYA"
+        },
+        {
+          "panel": 4,
+          "timeRange": "2.5s-3.3s",
+          "visualPrompt": "Demo makro fitur 1: Cerah dalam 7 hari, tangan memegang bagian bawah dengan 5 jari natural",
+          "camera": "Macro dolly stable",
+          "dialogue": "Cerah dalam 7 hari",
+          "subtitleLine": "CERAH DALAM 7 HARI"
+        },
+        {
+          "panel": 5,
+          "timeRange": "3.3s-4.2s",
+          "visualPrompt": "Demo real-time fitur 2: Tekstur cepat meresap, detail produk tajam tanpa blur",
+          "camera": "Slider lateral",
+          "dialogue": "Tekstur cepat meresap",
+          "subtitleLine": "TEKSTUR CEPAT MERESAP"
+        },
+        {
+          "panel": 6,
+          "timeRange": "4.2s-5.0s",
+          "visualPrompt": "Split screen Before vs After hasil penggunaan nyata yang rapi",
+          "camera": "Static locked",
+          "dialogue": "Bedanya langsung kelihatan!",
+          "subtitleLine": "LIHAT BEDANYA"
+        },
+        {
+          "panel": 7,
+          "timeRange": "5.0s-5.8s",
+          "visualPrompt": "Lifestyle shot dipakai santai di kamar/kantor modern estetik",
+          "camera": "Smooth push-in",
+          "dialogue": "Enak banget dipakai harian",
+          "subtitleLine": "NYAMAN HARIAN"
+        },
+        {
+          "panel": 8,
+          "timeRange": "5.8s-6.7s",
+          "visualPrompt": "Close-up material & finishing premium Serum Niacinamide 10% + Vitamin C Glass Skin",
+          "camera": "Macro 60mm",
+          "dialogue": "Plus bpom & non-lengket",
+          "subtitleLine": "DETAIL PREMIUM"
+        },
+        {
+          "panel": 9,
+          "timeRange": "6.7s-7.5s",
+          "visualPrompt": "Visual perbandingan hemat biaya dengan badge harga promo",
+          "camera": "Quick cut",
+          "dialogue": "Cuma Rp58 ribuan aja",
+          "subtitleLine": "CUMA 58RB!"
+        },
+        {
+          "panel": 10,
+          "timeRange": "7.5s-8.3s",
+          "visualPrompt": "Animasi keranjang kuning / Shopee tag berdenyut di sudut frame",
+          "camera": "Zoom pulse",
+          "dialogue": "Stok promo lagi rebutan!",
+          "subtitleLine": "STOK TERBATAS"
+        },
+        {
+          "panel": 11,
+          "timeRange": "8.3s-9.2s",
+          "visualPrompt": "Produk Serum Niacinamide 10% + Vitamin C Glass Skin berdiri tegak hero shot 45 derajat pencahayaan rim",
+          "camera": "Slow orbit",
+          "dialogue": "Mumpung diskon masih aktif",
+          "subtitleLine": "DISKON AKTIF"
+        },
+        {
+          "panel": 12,
+          "timeRange": "9.2s-10.0s",
+          "visualPrompt": "Endcard senyum kreator menunjuk ikon keranjang kiri bawah",
+          "camera": "Static clean",
+          "dialogue": "Cek keranjang sekarang ya!",
+          "subtitleLine": "KLIK KERANJANG 👇"
+        }
+      ],
+      "caption": "Jangan skip kalau butuh serum niacinamide 10% + vitamin c glass skin! Lagi promo Rp58.000 di keranjang 👇",
+      "hashtags": [
+        "#racuntiktok",
+        "#shopeeaffiliate",
+        "#affiliatemarketing",
+        "#skincare"
+      ],
+      "errorMessage": null,
+      "createdAt": "2026-11-29T05:39:14.171Z",
+      "completedAt": "2026-11-29T05:39:29.987Z",
+      "logs": [
+        {
+          "timestamp": "2026-11-29T05:39:16.103Z",
+          "agent": "analisis",
+          "level": "info",
+          "message": "Data produk & tren diambil via shopee-tiktok-mcp (4,916 tok, Skor Tren 98/100)."
+        },
+        {
+          "timestamp": "2026-11-29T05:39:18.319Z",
+          "agent": "editor",
+          "level": "info",
+          "message": "Storyboard 12 panel & line-by-line subtitle selesai (2 skill dimuat)."
+        },
+        {
+          "timestamp": "2026-11-29T05:39:20.734Z",
+          "agent": "editor",
+          "level": "warn",
+          "message": "Render #1 (Flow Pool #01 (Primary)) mengalami distorsi ringan pada tangan/label. Menstabilkan prompt & retry render #2."
+        },
+        {
+          "timestamp": "2026-11-29T05:39:24.547Z",
+          "agent": "mcp",
+          "level": "success",
+          "message": "Google Flow render 10s berhasil via Flow Pool #01 (Primary) (Sisa kredit akun: 2/8)."
+        },
+        {
+          "timestamp": "2026-11-29T05:39:27.566Z",
+          "agent": "upload",
+          "level": "success",
+          "message": "Terupload ke TIKTOK (@spill.hemat.id) setelah random delay 385s (1,457 tok)."
+        },
+        {
+          "timestamp": "2026-11-29T05:39:28.678Z",
+          "agent": "manajer",
+          "level": "success",
+          "message": "QA LULUS & Memory Context Reset dieksekusi! Total siklus: 13,484 tok ($0.0715)."
+        }
+      ]
+    },
+    {
+      "id": "vid-mx1eiel4-l3f5",
+      "cycleNumber": 2,
+      "productName": "MagSafe Powerbank Ultra-Slim 10.000mAh",
+      "category": "Gadget & Aksesoris",
+      "sourcePlatform": "shopee",
+      "targetPlatform": "shopee",
+      "priceIdr": 179000,
+      "commissionPercent": 12,
+      "trendScore": 94,
+      "status": "completed",
+      "currentAgent": null,
+      "generationAttempts": 2,
+      "revisionLoops": 0,
+      "flowAccountUsed": "Flow Pool #01 (Primary)",
+      "uploadAccountUsed": "SHOPEE (shopee.video.gadgetku)",
+      "uploadDelaySec": 272,
+      "durationSec": 10,
+      "tokens": {
+        "analisis": 3177,
+        "editor": 6994,
+        "upload": 1379,
+        "manajer": 1157,
+        "total": 12707
+      },
+      "costUsd": 0.04732,
+      "storyboard": [
+        {
+          "panel": 1,
+          "timeRange": "0.0s-0.8s",
+          "visualPrompt": "Close-up masalah harian sebelum pakai produk, pencahayaan dramatis",
+          "camera": "Whip-zoom in",
+          "dialogue": "Masih ribet tiap hari gini?",
+          "subtitleLine": "MASIH RIBET GINI?"
+        },
+        {
+          "panel": 2,
+          "timeRange": "0.8s-1.6s",
+          "visualPrompt": "Ekspresi frustrasi ringan dengan alat lama yang berantakan",
+          "camera": "Handheld tight",
+          "dialogue": "Boros waktu dan tenaga!",
+          "subtitleLine": "BOROS WAKTU!"
+        },
+        {
+          "panel": 3,
+          "timeRange": "1.6s-2.5s",
+          "visualPrompt": "Hero reveal MagSafe Powerbank Ultra-Slim 10.000mAh di meja studio bersih berlatar neon lembut",
+          "camera": "Orbital pan 45°",
+          "dialogue": "Kenalin MagSafe viral!",
+          "subtitleLine": "SOLUSI VIRALNYA"
+        },
+        {
+          "panel": 4,
+          "timeRange": "2.5s-3.3s",
+          "visualPrompt": "Demo makro fitur 1: Magnet super kuat N52, tangan memegang bagian bawah dengan 5 jari natural",
+          "camera": "Macro dolly stable",
+          "dialogue": "Magnet super kuat N52",
+          "subtitleLine": "MAGNET SUPER KUAT N52"
+        },
+        {
+          "panel": 5,
+          "timeRange": "3.3s-4.2s",
+          "visualPrompt": "Demo real-time fitur 2: Fast charge 22.5W, detail produk tajam tanpa blur",
+          "camera": "Slider lateral",
+          "dialogue": "Fast charge 22.5W",
+          "subtitleLine": "FAST CHARGE 22.5W"
+        },
+        {
+          "panel": 6,
+          "timeRange": "4.2s-5.0s",
+          "visualPrompt": "Split screen Before vs After hasil penggunaan nyata yang rapi",
+          "camera": "Static locked",
+          "dialogue": "Bedanya langsung kelihatan!",
+          "subtitleLine": "LIHAT BEDANYA"
+        },
+        {
+          "panel": 7,
+          "timeRange": "5.0s-5.8s",
+          "visualPrompt": "Lifestyle shot dipakai santai di kamar/kantor modern estetik",
+          "camera": "Smooth push-in",
+          "dialogue": "Enak banget dipakai harian",
+          "subtitleLine": "NYAMAN HARIAN"
+        },
+        {
+          "panel": 8,
+          "timeRange": "5.8s-6.7s",
+          "visualPrompt": "Close-up material & finishing premium MagSafe Powerbank Ultra-Slim 10.000mAh",
+          "camera": "Macro 60mm",
+          "dialogue": "Plus tipis cuma 12mm",
+          "subtitleLine": "DETAIL PREMIUM"
+        },
+        {
+          "panel": 9,
+          "timeRange": "6.7s-7.5s",
+          "visualPrompt": "Visual perbandingan hemat biaya dengan badge harga promo",
+          "camera": "Quick cut",
+          "dialogue": "Cuma Rp179 ribuan aja",
+          "subtitleLine": "CUMA 179RB!"
+        },
+        {
+          "panel": 10,
+          "timeRange": "7.5s-8.3s",
+          "visualPrompt": "Animasi keranjang kuning / Shopee tag berdenyut di sudut frame",
+          "camera": "Zoom pulse",
+          "dialogue": "Stok promo lagi rebutan!",
+          "subtitleLine": "STOK TERBATAS"
+        },
+        {
+          "panel": 11,
+          "timeRange": "8.3s-9.2s",
+          "visualPrompt": "Produk MagSafe Powerbank Ultra-Slim 10.000mAh berdiri tegak hero shot 45 derajat pencahayaan rim",
+          "camera": "Slow orbit",
+          "dialogue": "Mumpung diskon masih aktif",
+          "subtitleLine": "DISKON AKTIF"
+        },
+        {
+          "panel": 12,
+          "timeRange": "9.2s-10.0s",
+          "visualPrompt": "Endcard senyum kreator menunjuk ikon keranjang kiri bawah",
+          "camera": "Static clean",
+          "dialogue": "Cek keranjang sekarang ya!",
+          "subtitleLine": "KLIK KERANJANG 👇"
+        }
+      ],
+      "caption": "Jangan skip kalau butuh magsafe powerbank ultra-slim 10.000mah! Lagi promo Rp179.000 di keranjang 👇",
+      "hashtags": [
+        "#racuntiktok",
+        "#shopeeaffiliate",
+        "#affiliatemarketing",
+        "#gadget"
+      ],
+      "errorMessage": null,
+      "createdAt": "2026-11-29T05:31:06.712Z",
+      "completedAt": "2026-11-29T05:31:07.662Z",
+      "logs": [
+        {
+          "timestamp": "2026-11-29T05:31:06.815Z",
+          "agent": "analisis",
+          "level": "info",
+          "message": "Data produk & tren diambil via shopee-tiktok-mcp (3,177 tok, Skor Tren 94/100)."
+        },
+        {
+          "timestamp": "2026-11-29T05:31:06.938Z",
+          "agent": "editor",
+          "level": "info",
+          "message": "Storyboard 12 panel & line-by-line subtitle selesai (2 skill dimuat)."
+        },
+        {
+          "timestamp": "2026-11-29T05:31:07.064Z",
+          "agent": "editor",
+          "level": "warn",
+          "message": "Render #1 (Flow Pool #01 (Primary)) mengalami distorsi ringan pada tangan/label. Menstabilkan prompt & retry render #2."
+        },
+        {
+          "timestamp": "2026-11-29T05:31:07.283Z",
+          "agent": "mcp",
+          "level": "success",
+          "message": "Google Flow render 10s berhasil via Flow Pool #01 (Primary) (Sisa kredit akun: 4/8)."
+        },
+        {
+          "timestamp": "2026-11-29T05:31:07.473Z",
+          "agent": "upload",
+          "level": "success",
+          "message": "Terupload ke SHOPEE (shopee.video.gadgetku) setelah random delay 272s (1,379 tok)."
+        },
+        {
+          "timestamp": "2026-11-29T05:31:07.569Z",
+          "agent": "manajer",
+          "level": "success",
+          "message": "QA LULUS & Memory Context Reset dieksekusi! Total siklus: 12,707 tok ($0.0473)."
+        }
+      ]
+    },
+    {
+      "id": "vid-mx1ehym3-8vam",
+      "cycleNumber": 1,
+      "productName": "Juicer Portable USB-C 6 Bilah Stainless",
+      "category": "Dapur & Rumah",
+      "sourcePlatform": "tiktok",
+      "targetPlatform": "tiktok",
+      "priceIdr": 89000,
+      "commissionPercent": 15,
+      "trendScore": 96,
+      "status": "completed",
+      "currentAgent": null,
+      "generationAttempts": 2,
+      "revisionLoops": 0,
+      "flowAccountUsed": "Flow Pool #01 (Primary)",
+      "uploadAccountUsed": "TIKTOK (@racun.tech.harian)",
+      "uploadDelaySec": 411,
+      "durationSec": 10,
+      "tokens": {
+        "analisis": 3209,
+        "editor": 7454,
+        "upload": 1387,
+        "manajer": 1146,
+        "total": 13196
+      },
+      "costUsd": 0.05026,
+      "storyboard": [
+        {
+          "panel": 1,
+          "timeRange": "0.0s-0.8s",
+          "visualPrompt": "Close-up masalah harian sebelum pakai produk, pencahayaan dramatis",
+          "camera": "Whip-zoom in",
+          "dialogue": "Masih ribet tiap hari gini?",
+          "subtitleLine": "MASIH RIBET GINI?"
+        },
+        {
+          "panel": 2,
+          "timeRange": "0.8s-1.6s",
+          "visualPrompt": "Ekspresi frustrasi ringan dengan alat lama yang berantakan",
+          "camera": "Handheld tight",
+          "dialogue": "Boros waktu dan tenaga!",
+          "subtitleLine": "BOROS WAKTU!"
+        },
+        {
+          "panel": 3,
+          "timeRange": "1.6s-2.5s",
+          "visualPrompt": "Hero reveal Juicer Portable USB-C 6 Bilah Stainless di meja studio bersih berlatar neon lembut",
+          "camera": "Orbital pan 45°",
+          "dialogue": "Kenalin Juicer viral!",
+          "subtitleLine": "SOLUSI VIRALNYA"
+        },
+        {
+          "panel": 4,
+          "timeRange": "2.5s-3.3s",
+          "visualPrompt": "Demo makro fitur 1: Baterai tahan 15x blend, tangan memegang bagian bawah dengan 5 jari natural",
+          "camera": "Macro dolly stable",
+          "dialogue": "Baterai tahan 15x blend",
+          "subtitleLine": "BATERAI TAHAN 15X BLEND"
+        },
+        {
+          "panel": 5,
+          "timeRange": "3.3s-4.2s",
+          "visualPrompt": "Demo real-time fitur 2: Anti bocor seal silikon, detail produk tajam tanpa blur",
+          "camera": "Slider lateral",
+          "dialogue": "Anti bocor seal silikon",
+          "subtitleLine": "ANTI BOCOR SEAL SILIKON"
+        },
+        {
+          "panel": 6,
+          "timeRange": "4.2s-5.0s",
+          "visualPrompt": "Split screen Before vs After hasil penggunaan nyata yang rapi",
+          "camera": "Static locked",
+          "dialogue": "Bedanya langsung kelihatan!",
+          "subtitleLine": "LIHAT BEDANYA"
+        },
+        {
+          "panel": 7,
+          "timeRange": "5.0s-5.8s",
+          "visualPrompt": "Lifestyle shot dipakai santai di kamar/kantor modern estetik",
+          "camera": "Smooth push-in",
+          "dialogue": "Enak banget dipakai harian",
+          "subtitleLine": "NYAMAN HARIAN"
+        },
+        {
+          "panel": 8,
+          "timeRange": "5.8s-6.7s",
+          "visualPrompt": "Close-up material & finishing premium Juicer Portable USB-C 6 Bilah Stainless",
+          "camera": "Macro 60mm",
+          "dialogue": "Plus cuci otomatis 5 detik",
+          "subtitleLine": "DETAIL PREMIUM"
+        },
+        {
+          "panel": 9,
+          "timeRange": "6.7s-7.5s",
+          "visualPrompt": "Visual perbandingan hemat biaya dengan badge harga promo",
+          "camera": "Quick cut",
+          "dialogue": "Cuma Rp89 ribuan aja",
+          "subtitleLine": "CUMA 89RB!"
+        },
+        {
+          "panel": 10,
+          "timeRange": "7.5s-8.3s",
+          "visualPrompt": "Animasi keranjang kuning / Shopee tag berdenyut di sudut frame",
+          "camera": "Zoom pulse",
+          "dialogue": "Stok promo lagi rebutan!",
+          "subtitleLine": "STOK TERBATAS"
+        },
+        {
+          "panel": 11,
+          "timeRange": "8.3s-9.2s",
+          "visualPrompt": "Produk Juicer Portable USB-C 6 Bilah Stainless berdiri tegak hero shot 45 derajat pencahayaan rim",
+          "camera": "Slow orbit",
+          "dialogue": "Mumpung diskon masih aktif",
+          "subtitleLine": "DISKON AKTIF"
+        },
+        {
+          "panel": 12,
+          "timeRange": "9.2s-10.0s",
+          "visualPrompt": "Endcard senyum kreator menunjuk ikon keranjang kiri bawah",
+          "camera": "Static clean",
+          "dialogue": "Cek keranjang sekarang ya!",
+          "subtitleLine": "KLIK KERANJANG 👇"
+        }
+      ],
+      "caption": "Jangan skip kalau butuh juicer portable usb-c 6 bilah stainless! Lagi promo Rp89.000 di keranjang 👇",
+      "hashtags": [
+        "#racuntiktok",
+        "#shopeeaffiliate",
+        "#affiliatemarketing",
+        "#dapur"
+      ],
+      "errorMessage": null,
+      "createdAt": "2026-11-29T05:30:46.011Z",
+      "completedAt": "2026-11-29T05:30:46.968Z",
+      "logs": [
+        {
+          "timestamp": "2026-11-29T05:30:46.127Z",
+          "agent": "analisis",
+          "level": "info",
+          "message": "Data produk & tren diambil via shopee-tiktok-mcp (3,209 tok, Skor Tren 96/100)."
+        },
+        {
+          "timestamp": "2026-11-29T05:30:46.250Z",
+          "agent": "editor",
+          "level": "info",
+          "message": "Storyboard 12 panel & line-by-line subtitle selesai (2 skill dimuat)."
+        },
+        {
+          "timestamp": "2026-11-29T05:30:46.375Z",
+          "agent": "editor",
+          "level": "warn",
+          "message": "Render #1 (Flow Pool #01 (Primary)) mengalami distorsi ringan pada tangan/label. Menstabilkan prompt & retry render #2."
+        },
+        {
+          "timestamp": "2026-11-29T05:30:46.592Z",
+          "agent": "mcp",
+          "level": "success",
+          "message": "Google Flow render 10s berhasil via Flow Pool #01 (Primary) (Sisa kredit akun: 6/8)."
+        },
+        {
+          "timestamp": "2026-11-29T05:30:46.778Z",
+          "agent": "upload",
+          "level": "success",
+          "message": "Terupload ke TIKTOK (@racun.tech.harian) setelah random delay 411s (1,387 tok)."
+        },
+        {
+          "timestamp": "2026-11-29T05:30:46.874Z",
+          "agent": "manajer",
+          "level": "success",
+          "message": "QA LULUS & Memory Context Reset dieksekusi! Total siklus: 13,196 tok ($0.0503)."
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "id": "evt-mx1gu4cd-wwbc",
+      "timestamp": "2026-11-29T06:36:12.541Z",
+      "type": "cycle_complete",
+      "floor": "shopee",
+      "fromNode": "manajer",
+      "fromWorkerId": "shopee-manajer",
+      "color": "#16a34a",
+      "label": "[Lt.2 Shopee] Video #6 Selesai: Lampu Meja Monitor LED Bar RGB Touch Control",
+      "detail": "13,404 tok · $0.0440 · Flow: Flow Pool #01 (Primary)",
+      "jobId": "vid-mx1gtubf-jmho"
+    },
+    {
+      "id": "evt-mx1gu33s-ko2k",
+      "timestamp": "2026-11-29T06:36:10.936Z",
+      "type": "memory_reset",
+      "floor": "shopee",
+      "fromNode": "manajer",
+      "toNode": "analisis",
+      "fromWorkerId": "shopee-manajer",
+      "toWorkerId": "shopee-analisis",
+      "color": "#d94e28",
+      "label": "[Lt.2 Shopee] Memory Context Reset (Siklus #6)",
+      "detail": "Mencegah bloat -> Hemat ~82,022 akumulasi context token.",
+      "jobId": "vid-mx1gtubf-jmho"
+    },
+    {
+      "id": "evt-mx1gu1v6-tpyn",
+      "timestamp": "2026-11-29T06:36:09.330Z",
+      "type": "packet_transfer",
+      "floor": "shopee",
+      "fromNode": "upload",
+      "toNode": "manajer",
+      "fromWorkerId": "shopee-upload",
+      "toWorkerId": "shopee-manajer",
+      "color": "#d97706",
+      "label": "[Lt.2 Shopee] Laporan Upload -> Agen Manajer",
+      "jobId": "vid-mx1gtubf-jmho"
+    },
+    {
+      "id": "evt-mx1gu0mh-9igc",
+      "timestamp": "2026-11-29T06:36:07.721Z",
+      "type": "packet_transfer",
+      "fromNode": "upload",
+      "toNode": "mcp_rack",
+      "color": "#10b981",
+      "label": "Upload ke SHOPEE · shopee.video.gadgetku",
+      "jobId": "vid-mx1gtubf-jmho"
+    },
+    {
+      "id": "evt-mx1gtzdw-x681",
+      "timestamp": "2026-11-29T06:36:06.116Z",
+      "type": "upload_jitter",
+      "floor": "shopee",
+      "fromNode": "upload",
+      "toNode": "upload_gate",
+      "fromWorkerId": "shopee-upload",
+      "toWorkerId": "shopee_gate",
+      "color": "#f59e0b",
+      "label": "[Lt.2 Shopee] Random Delay 185s (shopee.video.gadgetku)",
+      "jobId": "vid-mx1gtubf-jmho"
+    },
+    {
+      "id": "evt-mx1gtzdu-bai9",
+      "timestamp": "2026-11-29T06:36:06.114Z",
+      "type": "packet_transfer",
+      "floor": "shopee",
+      "fromNode": "editor",
+      "toNode": "upload",
+      "fromWorkerId": "shopee-editor",
+      "toWorkerId": "shopee-upload",
+      "color": "#16a34a",
+      "label": "[Lt.2 Shopee] Video 10s siap -> Agen Upload",
+      "jobId": "vid-mx1gtubf-jmho"
+    },
+    {
+      "id": "evt-mx1gtxiu-52r1",
+      "timestamp": "2026-11-29T06:36:03.702Z",
+      "type": "packet_transfer",
+      "floor": "shopee",
+      "fromNode": "editor",
+      "toNode": "flow_pool",
+      "fromWorkerId": "shopee-editor",
+      "toWorkerId": "flow_pool",
+      "color": "#d94e28",
+      "label": "[Lt.2 Shopee] Google Flow Render #1 (Flow Pool #01 (Primary))",
+      "jobId": "vid-mx1gtubf-jmho"
+    },
+    {
+      "id": "evt-mx1gtvsy-pnqx",
+      "timestamp": "2026-11-29T06:36:01.474Z",
+      "type": "packet_transfer",
+      "floor": "shopee",
+      "fromNode": "analisis",
+      "toNode": "editor",
+      "fromWorkerId": "shopee-analisis",
+      "toWorkerId": "shopee-editor",
+      "color": "#d94e28",
+      "label": "[Lt.2 Shopee] Brief Produk -> Agen Editor",
+      "jobId": "vid-mx1gtubf-jmho"
+    },
+    {
+      "id": "evt-mx1gtubi-kocm",
+      "timestamp": "2026-11-29T06:35:59.550Z",
+      "type": "packet_transfer",
+      "floor": "shopee",
+      "fromNode": "mcp_rack",
+      "toNode": "analisis",
+      "fromWorkerId": "mcp_rack",
+      "toWorkerId": "shopee-analisis",
+      "color": "#0d9488",
+      "label": "[Lt.2 Shopee] MCP -> Analisis: Lampu Meja Monitor LED Bar RGB Touch Control",
+      "jobId": "vid-mx1gtubf-jmho"
+    },
+    {
+      "id": "evt-mx1gtubb-9mj0",
+      "timestamp": "2026-11-29T06:35:59.543Z",
+      "type": "batch_status",
+      "label": "Memulai batch produksi 1 video (10s)",
+      "detail": "Mode: Simulasi Arsitektur · Speed 1x"
+    },
+    {
+      "id": "evt-mx1fs8ox-rxct",
+      "timestamp": "2026-11-29T06:06:45.249Z",
+      "type": "state_sync",
+      "fromNode": "flow_pool",
+      "color": "#10b981",
+      "label": "Seluruh akun Google Flow Pool diisi ulang (Reset Kredit Harian)"
+    },
+    {
+      "id": "evt-mx1frfai-h24y",
+      "timestamp": "2026-11-29T06:06:07.146Z",
+      "type": "cycle_complete",
+      "fromNode": "manajer",
+      "color": "#10b981",
+      "label": "Video #5 Selesai: TWS ANC Gaming Low-Latency LED Display",
+      "detail": "13,352 tok · $0.0505 · Flow: Flow Pool #01 (Primary)",
+      "jobId": "vid-mx1fr59x-ttg6"
+    },
+    {
+      "id": "evt-mx1fre1v-rgur",
+      "timestamp": "2026-11-29T06:06:05.539Z",
+      "type": "memory_reset",
+      "fromNode": "manajer",
+      "toNode": "analisis",
+      "color": "#22d3ee",
+      "label": "Memory Context Reset (Siklus #5 bersih!)",
+      "detail": "Mencegah bloat -> Hemat ~68,618 akumulasi context token.",
+      "jobId": "vid-mx1fr59x-ttg6"
+    },
+    {
+      "id": "evt-mx1frct3-b01d",
+      "timestamp": "2026-11-29T06:06:03.927Z",
+      "type": "packet_transfer",
+      "fromNode": "upload",
+      "toNode": "manajer",
+      "color": "#f59e0b",
+      "label": "Laporan Selesai -> Agen Manajer",
+      "jobId": "vid-mx1fr59x-ttg6"
+    },
+    {
+      "id": "evt-mx1frbkc-4b9w",
+      "timestamp": "2026-11-29T06:06:02.316Z",
+      "type": "packet_transfer",
+      "fromNode": "upload",
+      "toNode": "mcp_rack",
+      "color": "#10b981",
+      "label": "Upload ke TIKTOK · @racun.tech.harian",
+      "jobId": "vid-mx1fr59x-ttg6"
+    },
+    {
+      "id": "evt-mx1frabn-7dq1",
+      "timestamp": "2026-11-29T06:06:00.707Z",
+      "type": "upload_jitter",
+      "fromNode": "upload",
+      "toNode": "upload_gate",
+      "color": "#f59e0b",
+      "label": "Random Delay 218s anti-shadowban (@racun.tech.harian)",
+      "jobId": "vid-mx1fr59x-ttg6"
+    },
+    {
+      "id": "evt-mx1frabl-8omn",
+      "timestamp": "2026-11-29T06:06:00.705Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "upload",
+      "color": "#10b981",
+      "label": "Video 10s siap -> Agen Upload",
+      "jobId": "vid-mx1fr59x-ttg6"
+    },
+    {
+      "id": "evt-mx1fr8gw-i28r",
+      "timestamp": "2026-11-29T06:05:58.304Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "flow_pool",
+      "color": "#a855f7",
+      "label": "Google Flow Render #1 (Flow Pool #01 (Primary))",
+      "jobId": "vid-mx1fr59x-ttg6"
+    },
+    {
+      "id": "evt-mx1fr6rn-t7cz",
+      "timestamp": "2026-11-29T06:05:56.099Z",
+      "type": "packet_transfer",
+      "fromNode": "analisis",
+      "toNode": "editor",
+      "color": "#a855f7",
+      "label": "Handoff Brief Produk -> Agen Editor",
+      "jobId": "vid-mx1fr59x-ttg6"
+    },
+    {
+      "id": "evt-mx1fr59z-kj5c",
+      "timestamp": "2026-11-29T06:05:54.167Z",
+      "type": "packet_transfer",
+      "fromNode": "mcp_rack",
+      "toNode": "analisis",
+      "color": "#06b6d4",
+      "label": "Shopee/TikTok MCP -> TWS ANC Gaming Low-Latency LED Display",
+      "jobId": "vid-mx1fr59x-ttg6"
+    },
+    {
+      "id": "evt-mx1fr59u-lne7",
+      "timestamp": "2026-11-29T06:05:54.162Z",
+      "type": "batch_status",
+      "label": "Memulai batch produksi 1 video (10s)",
+      "detail": "Mode: Simulasi Arsitektur · Speed 1x"
+    },
+    {
+      "id": "evt-mx1exjlx-bqyw",
+      "timestamp": "2026-11-29T05:42:53.061Z",
+      "type": "cycle_complete",
+      "fromNode": "manajer",
+      "color": "#10b981",
+      "label": "Video #4 Selesai: Vacuum Cleaner Mobil Wireless 12.000Pa",
+      "detail": "15,879 tok · $0.0572 · Flow: Flow Pool #01 (Primary)",
+      "jobId": "vid-mx1exadl-osce"
+    },
+    {
+      "id": "evt-mx1exilj-o01c",
+      "timestamp": "2026-11-29T05:42:51.751Z",
+      "type": "memory_reset",
+      "fromNode": "manajer",
+      "toNode": "analisis",
+      "color": "#22d3ee",
+      "label": "Memory Context Reset (Siklus #4 bersih!)",
+      "detail": "Mencegah bloat -> Hemat ~55,266 akumulasi context token.",
+      "jobId": "vid-mx1exadl-osce"
+    },
+    {
+      "id": "evt-mx1exhqr-byud",
+      "timestamp": "2026-11-29T05:42:50.643Z",
+      "type": "packet_transfer",
+      "fromNode": "upload",
+      "toNode": "manajer",
+      "color": "#f59e0b",
+      "label": "Laporan Selesai -> Agen Manajer",
+      "jobId": "vid-mx1exadl-osce"
+    },
+    {
+      "id": "evt-mx1exgno-c875",
+      "timestamp": "2026-11-29T05:42:49.236Z",
+      "type": "packet_transfer",
+      "fromNode": "upload",
+      "toNode": "mcp_rack",
+      "color": "#10b981",
+      "label": "Upload ke SHOPEE · shopee.video.homecare",
+      "jobId": "vid-mx1exadl-osce"
+    },
+    {
+      "id": "evt-mx1exff0-qgb2",
+      "timestamp": "2026-11-29T05:42:47.628Z",
+      "type": "upload_jitter",
+      "fromNode": "upload",
+      "toNode": "upload_gate",
+      "color": "#f59e0b",
+      "label": "Random Delay 360s anti-shadowban (shopee.video.homecare)",
+      "jobId": "vid-mx1exadl-osce"
+    },
+    {
+      "id": "evt-mx1exfez-mbge",
+      "timestamp": "2026-11-29T05:42:47.627Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "upload",
+      "color": "#10b981",
+      "label": "Video 10s siap -> Agen Upload",
+      "jobId": "vid-mx1exadl-osce"
+    },
+    {
+      "id": "evt-mx1exdk6-drgi",
+      "timestamp": "2026-11-29T05:42:45.222Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "flow_pool",
+      "color": "#a855f7",
+      "label": "Google Flow Render #1 (Flow Pool #01 (Primary))",
+      "jobId": "vid-mx1exadl-osce"
+    },
+    {
+      "id": "evt-mx1exbuv-mlav",
+      "timestamp": "2026-11-29T05:42:43.015Z",
+      "type": "packet_transfer",
+      "fromNode": "analisis",
+      "toNode": "editor",
+      "color": "#a855f7",
+      "label": "Handoff Brief Produk -> Agen Editor",
+      "jobId": "vid-mx1exadl-osce"
+    },
+    {
+      "id": "evt-mx1exadm-5j4i",
+      "timestamp": "2026-11-29T05:42:41.098Z",
+      "type": "packet_transfer",
+      "fromNode": "mcp_rack",
+      "toNode": "analisis",
+      "color": "#06b6d4",
+      "label": "Shopee/TikTok MCP -> Vacuum Cleaner Mobil Wireless 12.000Pa",
+      "jobId": "vid-mx1exadl-osce"
+    },
+    {
+      "id": "evt-mx1exadk-z6q1",
+      "timestamp": "2026-11-29T05:42:41.096Z",
+      "type": "batch_status",
+      "label": "Memulai batch produksi 1 video (10s)",
+      "detail": "Mode: Simulasi Arsitektur · Speed 1x"
+    },
+    {
+      "id": "evt-mx1evy07-uey4",
+      "timestamp": "2026-11-29T05:41:38.407Z",
+      "type": "state_sync",
+      "fromNode": "flow_pool",
+      "color": "#10b981",
+      "label": "Seluruh akun Google Flow Pool diisi ulang (Reset Kredit Harian)"
+    },
+    {
+      "id": "evt-mx1evvcn-dmjl",
+      "timestamp": "2026-11-29T05:41:34.967Z",
+      "type": "state_sync",
+      "label": "Preset Otak AI diterapkan: HYBRID"
+    },
+    {
+      "id": "evt-mx1evuuh-0yx2",
+      "timestamp": "2026-11-29T05:41:34.313Z",
+      "type": "state_sync",
+      "label": "Preset Otak AI diterapkan: ALL_SONNET"
+    },
+    {
+      "id": "evt-mx1evuc3-xwor",
+      "timestamp": "2026-11-29T05:41:33.651Z",
+      "type": "state_sync",
+      "label": "Preset Otak AI diterapkan: ALL_PRO"
+    },
+    {
+      "id": "evt-mx1evu2h-4lra",
+      "timestamp": "2026-11-29T05:41:33.305Z",
+      "type": "state_sync",
+      "label": "Preset Otak AI diterapkan: HYBRID"
+    },
+    {
+      "id": "evt-mx1evtsq-ayqh",
+      "timestamp": "2026-11-29T05:41:32.954Z",
+      "type": "state_sync",
+      "label": "Preset Otak AI diterapkan: ALL_FLASH"
+    },
+    {
+      "id": "evt-mx1evtje-05dn",
+      "timestamp": "2026-11-29T05:41:32.618Z",
+      "type": "state_sync",
+      "label": "Preset Otak AI diterapkan: ALL_SONNET"
+    },
+    {
+      "id": "evt-mx1evtb2-kfhu",
+      "timestamp": "2026-11-29T05:41:32.318Z",
+      "type": "state_sync",
+      "label": "Preset Otak AI diterapkan: ALL_PRO"
+    },
+    {
+      "id": "evt-mx1evt14-mhba",
+      "timestamp": "2026-11-29T05:41:31.960Z",
+      "type": "state_sync",
+      "label": "Preset Otak AI diterapkan: ALL_FLASH"
+    },
+    {
+      "id": "evt-mx1evqni-wejn",
+      "timestamp": "2026-11-29T05:41:28.878Z",
+      "type": "state_sync",
+      "label": "Preset Otak AI diterapkan: ALL_FLASH"
+    },
+    {
+      "id": "evt-mx1et6x0-q09u",
+      "timestamp": "2026-11-29T05:39:29.988Z",
+      "type": "cycle_complete",
+      "fromNode": "manajer",
+      "color": "#10b981",
+      "label": "Video #3 Selesai: Serum Niacinamide 10% + Vitamin C Glass Skin",
+      "detail": "13,484 tok · $0.0715 · Flow: Flow Pool #01 (Primary)",
+      "jobId": "vid-mx1esupn-h1ym"
+    },
+    {
+      "id": "evt-mx1et5wm-i22i",
+      "timestamp": "2026-11-29T05:39:28.678Z",
+      "type": "memory_reset",
+      "fromNode": "manajer",
+      "toNode": "analisis",
+      "color": "#22d3ee",
+      "label": "Memory Context Reset (Siklus #3 bersih!)",
+      "detail": "Mencegah bloat -> Hemat ~39,387 akumulasi context token.",
+      "jobId": "vid-mx1esupn-h1ym"
+    },
+    {
+      "id": "evt-mx1et51r-av9z",
+      "timestamp": "2026-11-29T05:39:27.567Z",
+      "type": "packet_transfer",
+      "fromNode": "upload",
+      "toNode": "manajer",
+      "color": "#f59e0b",
+      "label": "Laporan Selesai -> Agen Manajer",
+      "jobId": "vid-mx1esupn-h1ym"
+    },
+    {
+      "id": "evt-mx1et3yg-ttqd",
+      "timestamp": "2026-11-29T05:39:26.152Z",
+      "type": "packet_transfer",
+      "fromNode": "upload",
+      "toNode": "mcp_rack",
+      "color": "#10b981",
+      "label": "Upload ke TIKTOK · @spill.hemat.id",
+      "jobId": "vid-mx1esupn-h1ym"
+    },
+    {
+      "id": "evt-mx1et2px-8yxs",
+      "timestamp": "2026-11-29T05:39:24.549Z",
+      "type": "upload_jitter",
+      "fromNode": "upload",
+      "toNode": "upload_gate",
+      "color": "#f59e0b",
+      "label": "Random Delay 385s anti-shadowban (@spill.hemat.id)",
+      "jobId": "vid-mx1esupn-h1ym"
+    },
+    {
+      "id": "evt-mx1et2pw-06gy",
+      "timestamp": "2026-11-29T05:39:24.548Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "upload",
+      "color": "#10b981",
+      "label": "Video 10s siap -> Agen Upload",
+      "jobId": "vid-mx1esupn-h1ym"
+    },
+    {
+      "id": "evt-mx1et0v4-su53",
+      "timestamp": "2026-11-29T05:39:22.144Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "flow_pool",
+      "color": "#a855f7",
+      "label": "Google Flow Render #2 (Flow Pool #01 (Primary))",
+      "jobId": "vid-mx1esupn-h1ym"
+    },
+    {
+      "id": "evt-mx1eszry-grsm",
+      "timestamp": "2026-11-29T05:39:20.734Z",
+      "type": "flow_retry",
+      "fromNode": "flow_pool",
+      "toNode": "editor",
+      "color": "#f59e0b",
+      "label": "Distorsi terdeteksi -> Retry Google Flow (Serum Niacinamide 10% + Vitamin C Glass Skin)",
+      "jobId": "vid-mx1esupn-h1ym"
+    },
+    {
+      "id": "evt-mx1esxww-jcze",
+      "timestamp": "2026-11-29T05:39:18.320Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "flow_pool",
+      "color": "#a855f7",
+      "label": "Google Flow Render #1 (Flow Pool #01 (Primary))",
+      "jobId": "vid-mx1esupn-h1ym"
+    },
+    {
+      "id": "evt-mx1esw7c-igjb",
+      "timestamp": "2026-11-29T05:39:16.104Z",
+      "type": "packet_transfer",
+      "fromNode": "analisis",
+      "toNode": "editor",
+      "color": "#a855f7",
+      "label": "Handoff Brief Produk -> Agen Editor",
+      "jobId": "vid-mx1esupn-h1ym"
+    },
+    {
+      "id": "evt-mx1esupp-vg4s",
+      "timestamp": "2026-11-29T05:39:14.173Z",
+      "type": "packet_transfer",
+      "fromNode": "mcp_rack",
+      "toNode": "analisis",
+      "color": "#06b6d4",
+      "label": "Shopee/TikTok MCP -> Serum Niacinamide 10% + Vitamin C Glass Skin",
+      "jobId": "vid-mx1esupn-h1ym"
+    },
+    {
+      "id": "evt-mx1esupl-50sm",
+      "timestamp": "2026-11-29T05:39:14.169Z",
+      "type": "batch_status",
+      "label": "Memulai batch produksi 1 video (10s)",
+      "detail": "Mode: Simulasi Arsitektur · Speed 1x"
+    },
+    {
+      "id": "evt-mx1eifbi-wk2o",
+      "timestamp": "2026-11-29T05:31:07.662Z",
+      "type": "cycle_complete",
+      "fromNode": "manajer",
+      "color": "#10b981",
+      "label": "Video #2 Selesai: MagSafe Powerbank Ultra-Slim 10.000mAh",
+      "detail": "12,707 tok · $0.0473 · Flow: Flow Pool #01 (Primary)",
+      "jobId": "vid-mx1eiel4-l3f5"
+    },
+    {
+      "id": "evt-mx1eif8x-7pch",
+      "timestamp": "2026-11-29T05:31:07.569Z",
+      "type": "memory_reset",
+      "fromNode": "manajer",
+      "toNode": "analisis",
+      "color": "#22d3ee",
+      "label": "Memory Context Reset (Siklus #2 bersih!)",
+      "detail": "Mencegah bloat -> Hemat ~25,903 akumulasi context token.",
+      "jobId": "vid-mx1eiel4-l3f5"
+    },
+    {
+      "id": "evt-mx1eif6a-udl8",
+      "timestamp": "2026-11-29T05:31:07.474Z",
+      "type": "packet_transfer",
+      "fromNode": "upload",
+      "toNode": "manajer",
+      "color": "#f59e0b",
+      "label": "Laporan Selesai -> Agen Manajer",
+      "jobId": "vid-mx1eiel4-l3f5"
+    },
+    {
+      "id": "evt-mx1eif3n-rt09",
+      "timestamp": "2026-11-29T05:31:07.379Z",
+      "type": "packet_transfer",
+      "fromNode": "upload",
+      "toNode": "mcp_rack",
+      "color": "#10b981",
+      "label": "Upload ke SHOPEE · shopee.video.gadgetku",
+      "jobId": "vid-mx1eiel4-l3f5"
+    },
+    {
+      "id": "evt-mx1eif10-20fl",
+      "timestamp": "2026-11-29T05:31:07.284Z",
+      "type": "upload_jitter",
+      "fromNode": "upload",
+      "toNode": "upload_gate",
+      "color": "#f59e0b",
+      "label": "Random Delay 272s anti-shadowban (shopee.video.gadgetku)",
+      "jobId": "vid-mx1eiel4-l3f5"
+    },
+    {
+      "id": "evt-mx1eif0z-mq3e",
+      "timestamp": "2026-11-29T05:31:07.283Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "upload",
+      "color": "#10b981",
+      "label": "Video 10s siap -> Agen Upload",
+      "jobId": "vid-mx1eiel4-l3f5"
+    },
+    {
+      "id": "evt-mx1eiexh-428f",
+      "timestamp": "2026-11-29T05:31:07.157Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "flow_pool",
+      "color": "#a855f7",
+      "label": "Google Flow Render #2 (Flow Pool #01 (Primary))",
+      "jobId": "vid-mx1eiel4-l3f5"
+    },
+    {
+      "id": "evt-mx1eieuw-jy7c",
+      "timestamp": "2026-11-29T05:31:07.064Z",
+      "type": "flow_retry",
+      "fromNode": "flow_pool",
+      "toNode": "editor",
+      "color": "#f59e0b",
+      "label": "Distorsi terdeteksi -> Retry Google Flow (MagSafe Powerbank Ultra-Slim 10.000mAh)",
+      "jobId": "vid-mx1eiel4-l3f5"
+    },
+    {
+      "id": "evt-mx1eierf-4wg2",
+      "timestamp": "2026-11-29T05:31:06.939Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "flow_pool",
+      "color": "#a855f7",
+      "label": "Google Flow Render #1 (Flow Pool #01 (Primary))",
+      "jobId": "vid-mx1eiel4-l3f5"
+    },
+    {
+      "id": "evt-mx1eienz-556z",
+      "timestamp": "2026-11-29T05:31:06.815Z",
+      "type": "packet_transfer",
+      "fromNode": "analisis",
+      "toNode": "editor",
+      "color": "#a855f7",
+      "label": "Handoff Brief Produk -> Agen Editor",
+      "jobId": "vid-mx1eiel4-l3f5"
+    },
+    {
+      "id": "evt-mx1eiel5-c787",
+      "timestamp": "2026-11-29T05:31:06.713Z",
+      "type": "packet_transfer",
+      "fromNode": "mcp_rack",
+      "toNode": "analisis",
+      "color": "#06b6d4",
+      "label": "Shopee/TikTok MCP -> MagSafe Powerbank Ultra-Slim 10.000mAh",
+      "jobId": "vid-mx1eiel4-l3f5"
+    },
+    {
+      "id": "evt-mx1eiel3-5gd7",
+      "timestamp": "2026-11-29T05:31:06.711Z",
+      "type": "batch_status",
+      "label": "Memulai batch produksi 1 video (10s)",
+      "detail": "Mode: Simulasi Arsitektur · Speed 20x"
+    },
+    {
+      "id": "evt-mx1ehzcp-k42u",
+      "timestamp": "2026-11-29T05:30:46.969Z",
+      "type": "cycle_complete",
+      "fromNode": "manajer",
+      "color": "#10b981",
+      "label": "Video #1 Selesai: Juicer Portable USB-C 6 Bilah Stainless",
+      "detail": "13,196 tok · $0.0503 · Flow: Flow Pool #01 (Primary)",
+      "jobId": "vid-mx1ehym3-8vam"
+    },
+    {
+      "id": "evt-mx1ehza2-0rwd",
+      "timestamp": "2026-11-29T05:30:46.874Z",
+      "type": "memory_reset",
+      "fromNode": "manajer",
+      "toNode": "analisis",
+      "color": "#22d3ee",
+      "label": "Memory Context Reset (Siklus #1 bersih!)",
+      "detail": "Mencegah bloat -> Hemat ~13,196 akumulasi context token.",
+      "jobId": "vid-mx1ehym3-8vam"
+    },
+    {
+      "id": "evt-mx1ehz7e-7hyu",
+      "timestamp": "2026-11-29T05:30:46.778Z",
+      "type": "packet_transfer",
+      "fromNode": "upload",
+      "toNode": "manajer",
+      "color": "#f59e0b",
+      "label": "Laporan Selesai -> Agen Manajer",
+      "jobId": "vid-mx1ehym3-8vam"
+    },
+    {
+      "id": "evt-mx1ehz4u-6o3n",
+      "timestamp": "2026-11-29T05:30:46.686Z",
+      "type": "packet_transfer",
+      "fromNode": "upload",
+      "toNode": "mcp_rack",
+      "color": "#10b981",
+      "label": "Upload ke TIKTOK · @racun.tech.harian",
+      "jobId": "vid-mx1ehym3-8vam"
+    },
+    {
+      "id": "evt-mx1ehz29-9y1z",
+      "timestamp": "2026-11-29T05:30:46.593Z",
+      "type": "upload_jitter",
+      "fromNode": "upload",
+      "toNode": "upload_gate",
+      "color": "#f59e0b",
+      "label": "Random Delay 411s anti-shadowban (@racun.tech.harian)",
+      "jobId": "vid-mx1ehym3-8vam"
+    },
+    {
+      "id": "evt-mx1ehz28-eow5",
+      "timestamp": "2026-11-29T05:30:46.592Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "upload",
+      "color": "#10b981",
+      "label": "Video 10s siap -> Agen Upload",
+      "jobId": "vid-mx1ehym3-8vam"
+    },
+    {
+      "id": "evt-mx1ehyyr-3nsi",
+      "timestamp": "2026-11-29T05:30:46.467Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "flow_pool",
+      "color": "#a855f7",
+      "label": "Google Flow Render #2 (Flow Pool #01 (Primary))",
+      "jobId": "vid-mx1ehym3-8vam"
+    },
+    {
+      "id": "evt-mx1ehyw7-4x8g",
+      "timestamp": "2026-11-29T05:30:46.375Z",
+      "type": "flow_retry",
+      "fromNode": "flow_pool",
+      "toNode": "editor",
+      "color": "#f59e0b",
+      "label": "Distorsi terdeteksi -> Retry Google Flow (Juicer Portable USB-C 6 Bilah Stainless)",
+      "jobId": "vid-mx1ehym3-8vam"
+    },
+    {
+      "id": "evt-mx1ehysr-ebjp",
+      "timestamp": "2026-11-29T05:30:46.251Z",
+      "type": "packet_transfer",
+      "fromNode": "editor",
+      "toNode": "flow_pool",
+      "color": "#a855f7",
+      "label": "Google Flow Render #1 (Flow Pool #01 (Primary))",
+      "jobId": "vid-mx1ehym3-8vam"
+    },
+    {
+      "id": "evt-mx1ehypc-c14n",
+      "timestamp": "2026-11-29T05:30:46.128Z",
+      "type": "packet_transfer",
+      "fromNode": "analisis",
+      "toNode": "editor",
+      "color": "#a855f7",
+      "label": "Handoff Brief Produk -> Agen Editor",
+      "jobId": "vid-mx1ehym3-8vam"
+    },
+    {
+      "id": "evt-mx1ehym4-imoj",
+      "timestamp": "2026-11-29T05:30:46.012Z",
+      "type": "packet_transfer",
+      "fromNode": "mcp_rack",
+      "toNode": "analisis",
+      "color": "#06b6d4",
+      "label": "Shopee/TikTok MCP -> Juicer Portable USB-C 6 Bilah Stainless",
+      "jobId": "vid-mx1ehym3-8vam"
+    },
+    {
+      "id": "evt-mx1ehym2-8b7l",
+      "timestamp": "2026-11-29T05:30:46.010Z",
+      "type": "batch_status",
+      "label": "Memulai batch produksi 1 video (10s)",
+      "detail": "Mode: Simulasi Arsitektur · Speed 20x"
+    },
+    {
+      "id": "evt-boot",
+      "timestamp": "2026-11-29T05:28:51.269Z",
+      "type": "state_sync",
+      "label": "Kantor Virtual AI siap beroperasi",
+      "detail": "Arsitektur Hybrid aktif: Claude 3.7 Sonnet (Editor) + Gemini 2.5 Flash (Analisis, Upload, Manajer). 7 akun Google Flow siap rotasi."
+    }
+  ],
+  "reminders": [
+    {
+      "id": "rem-boot-1",
+      "severity": "info",
+      "floor": "tiktok",
+      "speakerId": "reminder-floor1",
+      "speakerName": "Pengingat Lantai 1 (TikTok)",
+      "title": "Tim TikTok (4 Orang) Siap Produksi",
+      "message": "Saya sudah keliling meja Analisis hingga Manajer di Lantai 1. Anti-shadowban random delay aktif. Mau mulai 1 tiket video sekarang?",
+      "suggestedAction": {
+        "label": "Jalankan 1 Tiket",
+        "endpoint": "/api/batch/single"
+      },
+      "timestamp": "2026-11-29T06:09:41.652Z",
+      "dismissed": false
+    },
+    {
+      "id": "rem-boot-2",
+      "severity": "warn",
+      "floor": "shopee",
+      "speakerId": "reminder-floor2",
+      "speakerName": "Pengingat Lantai 2 (Shopee)",
+      "title": "Cek Pool Google Flow & Memory Guard",
+      "message": "Lantai 2 Shopee siap dengan 4 pekerja. Pastikan kredit 7 akun Google Flow mencukupi untuk faktor retry 1.5x-2x.",
+      "suggestedAction": {
+        "label": "Isi Ulang Pool",
+        "endpoint": "/api/flow-accounts/recharge"
+      },
+      "timestamp": "2026-11-29T06:09:41.652Z",
+      "dismissed": false
+    }
+  ],
+  "chatHistory": {
+    "tiktok-analisis": [
+      {
+        "id": "msg-mx1gqdqk-x1et",
+        "workerId": "tiktok-analisis",
+        "sender": "user",
+        "text": "gimana?",
+        "timestamp": "2026-11-29T06:33:18.092Z"
+      },
+      {
+        "id": "msg-mx1gqdr4-klxc",
+        "workerId": "tiktok-analisis",
+        "sender": "agent",
+        "text": "Halo! Saya Raka (Analisis TikTok) (Gemini 2.5 Flash) di Lantai 1: TikTok Studio. Produk skor tren tertinggi saat ini adalah \"Serum Niacinamide 10% + Vitamin C Glass Skin\" (komisi 20%, harga Rp 58.000). Ketik \"jalankan 1 video\" jika mau langsung saya tarik datanya.",
+        "timestamp": "2026-11-29T06:33:18.112Z"
+      },
+      {
+        "id": "msg-mx1gqi2g-b2de",
+        "workerId": "tiktok-analisis",
+        "sender": "user",
+        "text": "Cek sisa kredit Flow",
+        "timestamp": "2026-11-29T06:33:23.704Z"
+      },
+      {
+        "id": "msg-mx1gqi2g-xiqk",
+        "workerId": "tiktok-analisis",
+        "sender": "agent",
+        "text": "Halo! Saya Raka (Analisis TikTok) (Gemini 2.5 Flash) di Lantai 1: TikTok Studio. Produk skor tren tertinggi saat ini adalah \"Serum Niacinamide 10% + Vitamin C Glass Skin\" (komisi 20%, harga Rp 58.000). Ketik \"jalankan 1 video\" jika mau langsung saya tarik datanya.",
+        "timestamp": "2026-11-29T06:33:23.704Z"
+      },
+      {
+        "id": "msg-mx1gqo5a-zyy3",
+        "workerId": "tiktok-analisis",
+        "sender": "user",
+        "text": "Status kerja sekarang?",
+        "timestamp": "2026-11-29T06:33:31.582Z"
+      },
+      {
+        "id": "msg-mx1gqo5a-6de6",
+        "workerId": "tiktok-analisis",
+        "sender": "agent",
+        "text": "Halo! Saya Raka (Analisis TikTok) (Gemini 2.5 Flash) di Lantai 1: TikTok Studio. Produk skor tren tertinggi saat ini adalah \"Serum Niacinamide 10% + Vitamin C Glass Skin\" (komisi 20%, harga Rp 58.000). Ketik \"jalankan 1 video\" jika mau langsung saya tarik datanya.",
+        "timestamp": "2026-11-29T06:33:31.582Z"
+      }
+    ],
+    "tiktok-manajer": [
+      {
+        "id": "msg-mx1h64rc-t23w",
+        "workerId": "tiktok-manajer",
+        "sender": "user",
+        "text": "gimana?",
+        "timestamp": "2026-11-29T06:45:32.952Z"
+      },
+      {
+        "id": "msg-mx1h64rr-guhd",
+        "workerId": "tiktok-manajer",
+        "sender": "agent",
+        "text": "Laporan Manajer (Gemini 2.5 Flash): 6/30 video selesai, total token 82,022 (Rp 5.133), dan 6x Memory Reset dieksekusi. Ketik \"jalankan 1 video\" atau \"isi ulang pool\" jika ada perintah.",
+        "timestamp": "2026-11-29T06:45:32.967Z"
+      }
+    ]
+  },
+  "metrics": {
+    "dateKey": "2026-11-29",
+    "videosCompleted": 6,
+    "videosFailed": 0,
+    "flowGenerationsTotal": 9,
+    "flowRetriesTotal": 3,
+    "flowAccountRotations": 0,
+    "revisionLoopsTotal": 0,
+    "tokensTotal": 82022,
+    "tokensByAgent": {
+      "analisis": 24715,
+      "editor": 42851,
+      "upload": 8592,
+      "manajer": 5864
+    },
+    "costTotalUsd": 0.32081,
+    "memoryResetsCount": 6,
+    "peakContextWindowWithoutResetEstimate": 82022
+  }
+}

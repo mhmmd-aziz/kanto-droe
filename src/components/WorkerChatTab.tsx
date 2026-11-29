@@ -1,0 +1,326 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { OfficeRuntimeState, WorkerNodeId } from '../../shared/types';
+import { apiRequest } from '../lib/api';
+import { Check, MessageSquare, Send } from 'lucide-react';
+
+interface WorkerChatTabProps {
+  state: OfficeRuntimeState;
+  selectedWorkerId: WorkerNodeId;
+  onSelectWorker: (id: WorkerNodeId) => void;
+}
+
+interface RosterGroup {
+  groupTitle: string;
+  members: Array<{ id: WorkerNodeId; name: string; role: string }>;
+}
+
+const ROSTER_GROUPS: RosterGroup[] = [
+  {
+    groupTitle: 'Petugas Pengingat Keliling',
+    members: [
+      { id: 'reminder-floor1', name: 'Kiki (Pengingat Lt.1)', role: 'Patroli Lt.1 & Tangga' },
+      { id: 'reminder-floor2', name: 'Bima (Pengingat Lt.2)', role: 'Patroli Lt.2 & Flow' },
+    ],
+  },
+  {
+    groupTitle: 'Lantai 1 : Tim TikTok (4 Pekerja)',
+    members: [
+      { id: 'tiktok-analisis', name: 'Raka', role: 'Analisis' },
+      { id: 'tiktok-editor', name: 'Nadia', role: 'Editor + Skill' },
+      { id: 'tiktok-upload', name: 'Bagas', role: 'Upload' },
+      { id: 'tiktok-manajer', name: 'Sinta', role: 'Manajer' },
+    ],
+  },
+  {
+    groupTitle: 'Lantai 2 : Tim Shopee (4 Pekerja)',
+    members: [
+      { id: 'shopee-analisis', name: 'Damar', role: 'Analisis' },
+      { id: 'shopee-editor', name: 'Tara', role: 'Editor + Skill' },
+      { id: 'shopee-upload', name: 'Fajar', role: 'Upload' },
+      { id: 'shopee-manajer', name: 'Laras', role: 'Manajer' },
+    ],
+  },
+];
+
+const QUICK_PROMPTS = [
+  'Status kerja sekarang?',
+  'Cek sisa kredit Flow',
+  'Jalankan 1 tiket video',
+  'Isi ulang pool',
+];
+
+export const WorkerChatTab: React.FC<WorkerChatTabProps> = ({
+  state,
+  selectedWorkerId,
+  onSelectWorker,
+}) => {
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const chatListRef = useRef<HTMLDivElement | null>(null);
+
+  const messages = state.chatHistory[selectedWorkerId] ?? [];
+  const activeReminders = state.reminders.filter((r) => !r.dismissed);
+
+  const selectedMember =
+    ROSTER_GROUPS.flatMap((g) => g.members).find((m) => m.id === selectedWorkerId) ??
+    ROSTER_GROUPS[0].members[0];
+
+  useEffect(() => {
+    const el = chatListRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, selectedWorkerId]);
+
+  const sendMessage = async (textToSend: string) => {
+    const trimmed = textToSend.trim();
+    if (!trimmed || sending) return;
+    setSending(true);
+    setSendError(null);
+    setDraft('');
+    try {
+      await apiRequest('/api/chat', {
+        method: 'POST',
+        body: JSON.stringify({ workerId: selectedWorkerId, message: trimmed }),
+      });
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Gagal mengirim pesan');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void sendMessage(draft);
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* 1. Active Walking Reminders Box */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-[#141413] dark:text-[#f4f2ed]">
+            Pengingat Aktif dari Petugas Keliling ({activeReminders.length})
+          </h2>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                void apiRequest('/api/reminders/trigger', {
+                  method: 'POST',
+                  body: JSON.stringify({ floor: 'tiktok' }),
+                })
+              }
+              className="min-h-[30px] rounded-md border border-[#e2ddd3] bg-white px-2.5 py-1 text-xs font-medium text-[#141413] hover:bg-[#efece5] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed]"
+            >
+              Patroli Lt.1
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void apiRequest('/api/reminders/trigger', {
+                  method: 'POST',
+                  body: JSON.stringify({ floor: 'shopee' }),
+                })
+              }
+              className="min-h-[30px] rounded-md border border-[#e2ddd3] bg-white px-2.5 py-1 text-xs font-medium text-[#141413] hover:bg-[#efece5] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed]"
+            >
+              Patroli Lt.2
+            </button>
+          </div>
+        </div>
+
+        {activeReminders.length > 0 ? (
+          <div className="max-h-44 overflow-y-auto overscroll-contain divide-y divide-[#e2ddd3] dark:divide-[#2d2a26] rounded-lg border border-[#e2ddd3] bg-white dark:border-[#2d2a26] dark:bg-[#191816]">
+            {activeReminders.slice(0, 4).map((rem) => (
+              <div key={rem.id} className="p-3.5 flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        rem.severity === 'warn' ? 'bg-amber-500' : 'bg-[#d94e28]'
+                      }`}
+                    />
+                    <span className="font-semibold text-[#141413] dark:text-[#f4f2ed]">
+                      {rem.title}
+                    </span>
+                    <span className="text-[#57544e] dark:text-[#a39e94]">
+                      oleh {rem.speakerName}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#57544e] dark:text-[#a39e94]">{rem.message}</p>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {rem.suggestedAction && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void apiRequest(rem.suggestedAction!.endpoint, {
+                          method: 'POST',
+                          body: rem.suggestedAction!.body
+                            ? JSON.stringify(rem.suggestedAction!.body)
+                            : undefined,
+                        })
+                      }
+                      className="min-h-[32px] rounded-md bg-[#d94e28] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#bf401e]"
+                    >
+                      {rem.suggestedAction.label}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onSelectWorker(rem.speakerId)}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-[#e2ddd3] bg-[#f6f4ef] px-2.5 py-1 text-xs font-medium text-[#141413] hover:bg-[#efece5] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed]"
+                  >
+                    <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                    Ngobrol
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Tandai selesai: ${rem.title}`}
+                    onClick={() => void apiRequest(`/api/reminders/${rem.id}/dismiss`, { method: 'POST' })}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#e2ddd3] text-[#57544e] hover:text-[#141413] dark:border-[#2d2a26] dark:text-[#a39e94] dark:hover:text-[#f4f2ed]"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-lg border border-dashed border-[#d5cfc4] bg-white p-4 text-xs text-[#57544e] dark:border-[#2d2a26] dark:bg-[#191816] dark:text-[#a39e94]">
+            Tidak ada pengingat yang belum ditindaklanjuti. Tekan <strong>Patroli Lt.1</strong> atau <strong>Patroli Lt.2</strong> untuk meminta laporan keliling baru.
+          </div>
+        )}
+      </section>
+
+      {/* 2. Worker Roster & Direct Chat */}
+      <section className="rounded-lg border border-[#e2ddd3] bg-white dark:border-[#2d2a26] dark:bg-[#191816] overflow-clip">
+        {/* Select Worker to Chat */}
+        <div className="border-b border-[#e2ddd3] p-4 space-y-3 dark:border-[#2d2a26]">
+          <div className="text-xs font-semibold text-[#141413] dark:text-[#f4f2ed]">
+            Pilih Pekerja atau Petugas Pengingat untuk Ngobrol
+          </div>
+          <div className="space-y-2.5">
+            {ROSTER_GROUPS.map((grp) => (
+              <div key={grp.groupTitle} className="space-y-1">
+                <div className="text-[11px] font-medium text-[#57544e] dark:text-[#a39e94]">
+                  {grp.groupTitle}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {grp.members.map((m) => {
+                    const active = selectedWorkerId === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => onSelectWorker(m.id)}
+                        className={`min-h-[34px] rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                          active
+                            ? 'border-[#d94e28] bg-[#d94e28] text-white'
+                            : 'border-[#e2ddd3] bg-[#f6f4ef] text-[#141413] hover:bg-[#efece5] dark:border-[#2d2a26] dark:bg-[#111110] dark:text-[#f4f2ed] dark:hover:bg-[#22201d]'
+                        }`}
+                      >
+                        {m.name} · <span className="opacity-80">{m.role}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Conversation Thread */}
+        <div className="flex flex-col h-60 sm:h-64 bg-[#f6f4ef] dark:bg-[#111110]">
+          <div className="border-b border-[#e2ddd3] bg-white px-4 py-2 text-xs flex items-center justify-between dark:border-[#2d2a26] dark:bg-[#191816]">
+            <span className="font-semibold text-[#141413] dark:text-[#f4f2ed]">
+              Obrolan dengan {selectedMember.name} ({selectedMember.role})
+            </span>
+            <span className="font-mono text-[11px] text-[#57544e] dark:text-[#a39e94]">
+              {state.config.executionMode === 'live_api' ? 'Live LLM' : 'Studio Engine'}
+            </span>
+          </div>
+
+          <div ref={chatListRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 space-y-2.5">
+            {messages.length === 0 ? (
+              <div className="text-xs text-[#57544e] dark:text-[#a39e94] space-y-2">
+                <p>
+                  Belum ada percakapan dengan <strong>{selectedMember.name}</strong>. Tanyakan status tugas, kredit pool, atau beri perintah langsung seperti "jalankan 1 tiket video".
+                </p>
+              </div>
+            ) : (
+              messages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col ${
+                    msg.sender === 'user' ? 'items-end' : 'items-start'
+                  }`}
+                >
+                  <div
+                    className={`max-w-[85%] rounded-lg px-3 py-2 text-xs leading-relaxed ${
+                      msg.sender === 'user'
+                        ? 'bg-[#d94e28] text-white'
+                        : 'border border-[#e2ddd3] bg-white text-[#141413] dark:border-[#2d2a26] dark:bg-[#191816] dark:text-[#f4f2ed]'
+                    }`}
+                  >
+                    <p>{msg.text}</p>
+                    {msg.actionExecuted && (
+                      <div className="mt-1.5 border-t border-[#e2ddd3] pt-1 text-[11px] font-mono text-emerald-700 dark:border-[#2d2a26] dark:text-emerald-400">
+                        Aksi dijalankan: {msg.actionExecuted}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Quick Prompts + Input Form */}
+        <div className="border-t border-[#e2ddd3] bg-white p-3 space-y-2.5 dark:border-[#2d2a26] dark:bg-[#191816]">
+          <div className="flex flex-wrap gap-1.5">
+            {QUICK_PROMPTS.map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => void sendMessage(q)}
+                className="rounded-md border border-[#e2ddd3] bg-[#f6f4ef] px-2.5 py-1 text-xs text-[#141413] hover:bg-[#efece5] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed] dark:hover:bg-[#2d2a26]"
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+
+          {sendError && (
+            <div className="text-xs text-rose-600 dark:text-rose-400">{sendError}</div>
+          )}
+
+          <form onSubmit={handleFormSubmit} className="flex items-center gap-2">
+            <label htmlFor="worker-chat-input" className="sr-only">
+              Kirim pesan ke {selectedMember.name}
+            </label>
+            <input
+              id="worker-chat-input"
+              type="text"
+              placeholder={`Tanya atau beri perintah ke ${selectedMember.name}...`}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              className="flex-1 min-h-[40px] rounded-md border border-[#e2ddd3] bg-[#f6f4ef] px-3 py-2 text-xs text-[#141413] dark:border-[#2d2a26] dark:bg-[#111110] dark:text-[#f4f2ed]"
+            />
+            <button
+              type="submit"
+              disabled={sending || !draft.trim()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#d94e28] px-4 py-2 text-xs font-semibold text-white hover:bg-[#bf401e] disabled:opacity-50 transition"
+            >
+              <Send className="h-3.5 w-3.5" aria-hidden="true" />
+              {sending ? 'Kirim...' : 'Kirim'}
+            </button>
+          </form>
+        </div>
+      </section>
+    </div>
+  );
+};
