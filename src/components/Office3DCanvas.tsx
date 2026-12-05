@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type {
   AgentId,
   OfficeEvent,
@@ -13,10 +19,12 @@ import {
   Clock,
   Eye,
   EyeOff,
+  Home,
   MessageSquare,
   Play,
   RotateCcw,
 } from 'lucide-react';
+import { buildVillaHouse } from './office3d/buildVillaHouse';
 
 export type CameraFocusTarget =
   | 'overview'
@@ -43,6 +51,8 @@ interface ProjectedAnchor {
   id: string;
   x: number;
   y: number;
+  w: number;
+  h: number;
   visible: boolean;
 }
 
@@ -91,14 +101,14 @@ const CAMERA_PRESETS: Record<
   CameraFocusTarget,
   { pos: [number, number, number]; target: [number, number, number]; label: string }
 > = {
-  overview: { pos: [0, 14.2, 23.8], target: [0, 2.2, -0.6], label: '2 Lantai (8 Agen)' },
-  floor_tiktok: { pos: [0, 7.2, 16.5], target: [0, 0.9, 3.3], label: 'Lt.1 TikTok (4)' },
-  floor_shopee: { pos: [0, 9.6, 8.8], target: [0, FLOOR2_Y + 0.9, -4.3], label: 'Lt.2 Shopee (4)' },
-  analisis: { pos: [-9.2, 4.6, 8.0], target: [-7.2, 1.2, 3.2], label: 'Analisis' },
-  editor: { pos: [-4.6, 8.2, 1.5], target: [-2.6, FLOOR2_Y + 1.1, -4.3], label: 'Editor' },
-  upload: { pos: [4.6, 8.2, 1.5], target: [2.6, FLOOR2_Y + 1.1, -4.3], label: 'Upload' },
-  manajer: { pos: [9.4, 4.6, 8.0], target: [7.2, 1.2, 3.2], label: 'Manajer' },
-  flow_pool: { pos: [0, 8.4, 0.2], target: [0.1, FLOOR2_Y + 1.4, -6.8], label: 'MCP Pool' },
+  overview: { pos: [8.5, 9.8, 29.8], target: [0, 2.0, 1.5], label: '2 Lantai (8 Agen)' },
+  floor_tiktok: { pos: [0, 6.8, 17.5], target: [0, 1.0, 2.8], label: 'Lt.1 TikTok (4)' },
+  floor_shopee: { pos: [0, 6.8, 10.6], target: [0, FLOOR2_Y + 0.9, -4.3], label: 'Lt.2 Shopee (4)' },
+  analisis: { pos: [-8.6, 3.4, 9.2], target: [-7.2, 1.1, 3.2], label: 'Analisis' },
+  editor: { pos: [-4.2, 6.2, 3.2], target: [-2.6, FLOOR2_Y + 1.0, -4.3], label: 'Editor' },
+  upload: { pos: [4.2, 6.2, 3.2], target: [2.6, FLOOR2_Y + 1.0, -4.3], label: 'Upload' },
+  manajer: { pos: [8.6, 3.4, 9.2], target: [7.2, 1.1, 3.2], label: 'Manajer' },
+  flow_pool: { pos: [0, 6.4, 2.4], target: [0.1, FLOOR2_Y + 1.2, -6.8], label: 'MCP Pool' },
 };
 
 interface HumanStyle {
@@ -192,7 +202,9 @@ function buildHumanCharacter(
       legMesh.position.set(0, -0.37, 0);
       legMesh.castShadow = true;
       pivot.add(legMesh);
-      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.08, 0.21), shoeMat);
+      const shoe = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.11, 6, 10), shoeMat);
+      shoe.rotation.x = Math.PI / 2;
+      shoe.scale.set(1.1, 1.0, 0.85);
       shoe.position.set(0, -0.77, -0.04);
       shoe.castShadow = true;
       pivot.add(shoe);
@@ -221,7 +233,9 @@ function buildHumanCharacter(
       shin.castShadow = true;
       root.add(shin);
 
-      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.21), shoeMat);
+      const shoe = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.11, 6, 10), shoeMat);
+      shoe.rotation.x = Math.PI / 2;
+      shoe.scale.set(1.08, 1.0, 0.85);
       shoe.position.set(lx, 0.07, -0.39);
       shoe.castShadow = true;
       root.add(shoe);
@@ -363,8 +377,8 @@ function buildHumanCharacter(
 
     if (withTablet && side === 1) {
       const tablet = new THREE.Mesh(
-        new THREE.BoxGeometry(0.22, 0.024, 0.3),
-        new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.3 })
+        new RoundedBoxGeometry(0.22, 0.024, 0.3, 2, 0.01),
+        new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.25, metalness: 0.4 })
       );
       tablet.position.set(-0.08, -0.15, -0.21);
       tablet.rotation.x = -0.3;
@@ -400,20 +414,62 @@ function buildHumanCharacter(
   };
 }
 
+function createSkyDome(): {
+  mesh: THREE.Mesh;
+  uniforms: {
+    topColor: { value: THREE.Color };
+    midColor: { value: THREE.Color };
+    bottomColor: { value: THREE.Color };
+  };
+} {
+  const uniforms = {
+    topColor: { value: new THREE.Color('#0c1324') },
+    midColor: { value: new THREE.Color('#1d2d4e') },
+    bottomColor: { value: new THREE.Color('#3b2938') },
+  };
+  const mat = new THREE.ShaderMaterial({
+    uniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    vertexShader: `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 topColor;
+      uniform vec3 midColor;
+      uniform vec3 bottomColor;
+      varying vec3 vWorldPos;
+      void main() {
+        float h = normalize(vWorldPos + vec3(0.0, 12.0, 0.0)).y;
+        vec3 col = mix(bottomColor, midColor, smoothstep(-0.06, 0.28, h));
+        col = mix(col, topColor, smoothstep(0.28, 0.85, h));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(92, 32, 20), mat);
+  return { mesh, uniforms };
+}
+
 function createFloorSignTexture(title: string, subtitle: string, accentHex: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
+  canvas.width = 640;
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
   ctx.fillStyle = '#18181b';
-  ctx.fillRect(0, 0, 512, 128);
+  ctx.fillRect(0, 0, 640, 128);
   ctx.fillStyle = accentHex;
   ctx.fillRect(0, 0, 14, 128);
   ctx.fillStyle = '#f4f2ed';
   ctx.font = 'bold 38px sans-serif';
-  ctx.fillText(title, 34, 60);
+  ctx.fillText(title, 34, 58);
   ctx.fillStyle = '#a1a1aa';
-  ctx.font = '22px monospace';
+  ctx.font = '20px monospace';
   ctx.fillText(subtitle, 34, 98);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -443,7 +499,10 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
 
   const [anchors, setAnchors] = useState<Record<string, ProjectedAnchor>>({});
   const [showLabels, setShowLabels] = useState(true);
+  const [showRoof, setShowRoof] = useState(true);
   const [hoverLabel, setHoverLabel] = useState<string | null>(null);
+  const showRoofRef = useRef(true);
+  showRoofRef.current = showRoof;
 
   const cameraTargetRef = useRef<{
     pos: THREE.Vector3;
@@ -456,6 +515,7 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
   });
 
   const themeSyncFnRef = useRef<((mode: 'light' | 'dark') => void) | null>(null);
+  const roofSyncFnRef = useRef<((visible: boolean) => void) | null>(null);
   const ticketHandoffFnRef = useRef<
     (
       from: keyof typeof NODE_POSITIONS,
@@ -479,6 +539,10 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
   }, [theme]);
 
   useEffect(() => {
+    roofSyncFnRef.current?.(showRoof);
+  }, [showRoof]);
+
+  useEffect(() => {
     if (!latestEvent) return;
     if (latestEvent.type === 'memory_reset') {
       triggerResetWaveFnRef.current?.();
@@ -498,46 +562,93 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 600;
 
+    const initialPreset = CAMERA_PRESETS[selectedNode] ?? CAMERA_PRESETS.overview;
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 150);
-    camera.position.set(...CAMERA_PRESETS.overview.pos);
+    camera.position.set(...initialPreset.pos);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.22;
+    renderer.toneMappingExposure = 1.02;
     container.appendChild(renderer.domElement);
+
+    // Real IBL Environment for crisp glass balconies, polished rims & metallic frames
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    scene.environment = envRenderTarget.texture;
+    scene.environmentIntensity = 0.62;
+    roomEnv.dispose();
+
+    // Rich Sky Gradient Dome + Atmospheric Light Motes
+    const skyDome = createSkyDome();
+    scene.add(skyDome.mesh);
+
+    const moteCount = 70;
+    const motePositions = new Float32Array(moteCount * 3);
+    for (let i = 0; i < moteCount; i++) {
+      motePositions[i * 3] = (Math.random() - 0.5) * 32;
+      motePositions[i * 3 + 1] = -1.5 + Math.random() * 10;
+      motePositions[i * 3 + 2] = -6 + Math.random() * 24;
+    }
+    const moteGeom = new THREE.BufferGeometry();
+    moteGeom.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
+    const moteMat = new THREE.PointsMaterial({
+      color: '#fde68a',
+      size: 0.14,
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ambientMotes = new THREE.Points(moteGeom, moteMat);
+    scene.add(ambientMotes);
+
+    // Selective Post-Processing Bloom (high threshold 1.65 so only bright LEDs/lights glow, never white walls or stairs)
+    const composer = new EffectComposer(renderer);
+    const renderPass = new RenderPass(scene, camera);
+    const bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.18, 0.35, 1.65);
+    const outputPass = new OutputPass();
+    composer.addPass(renderPass);
+    composer.addPass(bloomPass);
+    composer.addPass(outputPass);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
-    controls.maxPolarAngle = Math.PI / 2 - 0.06;
+    controls.maxPolarAngle = Math.PI / 2 - 0.04;
     controls.minDistance = 4.5;
-    controls.maxDistance = 36;
-    controls.target.set(...CAMERA_PRESETS.overview.target);
+    controls.maxDistance = 52;
+    controls.target.set(...initialPreset.target);
     controls.addEventListener('start', () => {
       cameraTargetRef.current.transitioning = false;
     });
 
-    const ambient = new THREE.AmbientLight('#f8fafc', 1.0);
+    const ambient = new THREE.AmbientLight('#f8fafc', 0.85);
     scene.add(ambient);
-    const hemi = new THREE.HemisphereLight('#f1f5f9', '#334155', 0.9);
+    const hemi = new THREE.HemisphereLight('#dbeafe', '#334155', 0.85);
     scene.add(hemi);
-    const mainDir = new THREE.DirectionalLight('#fffbf5', 1.85);
-    mainDir.position.set(11, 20, 14);
+    const mainDir = new THREE.DirectionalLight('#fff2db', 1.85);
+    mainDir.position.set(16, 26, 20);
     mainDir.castShadow = true;
     mainDir.shadow.mapSize.width = 2048;
     mainDir.shadow.mapSize.height = 2048;
     mainDir.shadow.camera.near = 2;
-    mainDir.shadow.camera.far = 52;
-    mainDir.shadow.camera.left = -16;
-    mainDir.shadow.camera.right = 16;
-    mainDir.shadow.camera.top = 16;
-    mainDir.shadow.camera.bottom = -16;
-    mainDir.shadow.bias = -0.0005;
+    mainDir.shadow.camera.far = 75;
+    mainDir.shadow.camera.left = -24;
+    mainDir.shadow.camera.right = 24;
+    mainDir.shadow.camera.top = 24;
+    mainDir.shadow.camera.bottom = -24;
+    mainDir.shadow.bias = -0.0004;
     scene.add(mainDir);
+
+    // Cool sky/studio rim directional light for sculpted 3D silhouettes
+    const rimDir = new THREE.DirectionalLight('#7dd3fc', 0.65);
+    rimDir.position.set(-18, 12, -16);
+    scene.add(rimDir);
 
     const clickableObjects: Array<{
       mesh: THREE.Object3D;
@@ -547,128 +658,111 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
     }> = [];
 
     // =========================================================================
-    // LANTAI 1: TIKTOK STUDIO (y = 0)
+    // VILLA HOUSE ARCHITECTURE, CARPORT, GARDEN, INTERIOR & CANTILEVERED ROOF
     // =========================================================================
-    const floor1Mat = new THREE.MeshStandardMaterial({ color: '#22211e', roughness: 0.6 });
-    const floor1 = new THREE.Mesh(new THREE.BoxGeometry(21.6, 0.36, 16.0), floor1Mat);
-    floor1.position.set(0, -0.18, -0.3);
-    floor1.receiveShadow = true;
-    scene.add(floor1);
+    const villaHouse = buildVillaHouse(scene, FLOOR2_Y);
+    roofSyncFnRef.current = villaHouse.setRoofVisible;
+    villaHouse.setRoofVisible(showRoofRef.current);
 
-    const backWallMat = new THREE.MeshStandardMaterial({ color: '#1b1a18', roughness: 0.65 });
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(21.6, 8.0, 0.22), backWallMat);
-    backWall.position.set(0, 4.0, -8.3);
-    backWall.receiveShadow = true;
-    scene.add(backWall);
-
+    // Lantai 1 TikTok Banner & Ring-Light Studio Prop (placed cleanly in open front walkway)
     const tiktokSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(5.0, 1.05),
+      new THREE.PlaneGeometry(5.2, 1.04),
       new THREE.MeshBasicMaterial({
         map: createFloorSignTexture('LANTAI 1 : TIKTOK', '4 PEKERJA : ANALISIS -> EDITOR -> UPLOAD -> MANAJER', '#e11d48'),
       })
     );
     tiktokSign.rotation.x = -Math.PI / 2;
-    tiktokSign.position.set(-5.7, 0.025, 5.8);
+    tiktokSign.position.set(-2.2, 0.028, 5.95);
     scene.add(tiktokSign);
     clickableObjects.push({ mesh: tiktokSign, focusTarget: 'floor_tiktok', label: 'Lantai 1 TikTok' });
 
-    // TikTok Shoot Ring-Light Studio Prop (Front Right)
     const shootGroup = new THREE.Group();
     shootGroup.position.copy(NODE_POSITIONS.tiktok_gate);
     const shootTable = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.65, 0.65, 0.07, 20),
-      new THREE.MeshStandardMaterial({ color: '#e5e1d8', roughness: 0.35 })
+      new THREE.CylinderGeometry(0.68, 0.64, 0.075, 28),
+      new THREE.MeshStandardMaterial({ color: '#ede7dc', roughness: 0.32 })
     );
     shootTable.position.y = 0.68;
+    shootTable.castShadow = true;
     const shootLeg = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.08, 0.24, 0.66, 12),
-      new THREE.MeshStandardMaterial({ color: '#27272a', metalness: 0.6 })
+      new THREE.CylinderGeometry(0.06, 0.28, 0.66, 20),
+      new THREE.MeshStandardMaterial({ color: '#27272a', metalness: 0.7, roughness: 0.28 })
     );
     shootLeg.position.y = 0.33;
-    const tripod = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.03, 0.04, 1.75, 8),
-      new THREE.MeshStandardMaterial({ color: '#18181b' })
+    const tripodPole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.032, 1.38, 12),
+      new THREE.MeshStandardMaterial({ color: '#18181b', metalness: 0.65 })
     );
-    tripod.position.set(0.85, 0.88, 0.25);
+    tripodPole.position.set(0.85, 1.08, 0.25);
+    shootGroup.add(tripodPole);
+    [0, (Math.PI * 2) / 3, (Math.PI * 4) / 3].forEach((ang) => {
+      const legPivot = new THREE.Group();
+      legPivot.position.set(0.85, 0.44, 0.25);
+      legPivot.rotation.y = ang;
+      const tLeg = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.018, 0.016, 0.52, 8),
+        new THREE.MeshStandardMaterial({ color: '#27272a', metalness: 0.7 })
+      );
+      tLeg.rotation.z = 0.38;
+      tLeg.position.set(-0.1, -0.22, 0);
+      legPivot.add(tLeg);
+      shootGroup.add(legPivot);
+    });
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.28, 0.035, 8, 24),
-      new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#fffbeb', emissiveIntensity: 0.85 })
+      new THREE.TorusGeometry(0.3, 0.036, 12, 32),
+      new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#fffbeb', emissiveIntensity: 1.75 })
     );
-    ring.position.set(0.85, 1.78, 0.25);
-    shootGroup.add(shootTable, shootLeg, tripod, ring);
+    ring.position.set(0.85, 1.82, 0.25);
+    const phoneRig = new THREE.Mesh(
+      new RoundedBoxGeometry(0.11, 0.2, 0.022, 2, 0.01),
+      new THREE.MeshStandardMaterial({ color: '#09090b', metalness: 0.5 })
+    );
+    phoneRig.position.set(0.85, 1.82, 0.25);
+    shootGroup.add(shootTable, shootLeg, ring, phoneRig);
     scene.add(shootGroup);
 
-    // =========================================================================
-    // LANTAI 2: SHOPEE STUDIO MEZZANINE (y = 3.8) + STAIRCASE
-    // =========================================================================
-    const floor2Mat = new THREE.MeshStandardMaterial({ color: '#292723', roughness: 0.5 });
-    const floor2 = new THREE.Mesh(new THREE.BoxGeometry(20.8, 0.28, 6.6), floor2Mat);
-    floor2.position.set(0, FLOOR2_Y - 0.14, -4.9);
-    floor2.castShadow = true;
-    floor2.receiveShadow = true;
-    scene.add(floor2);
-
-    const pillarMat = new THREE.MeshStandardMaterial({ color: '#18181b', metalness: 0.7, roughness: 0.35 });
-    [
-      [-9.8, -1.8],
-      [-4.2, -1.8],
-      [4.2, -1.8],
-      [9.8, -1.8],
-    ].forEach(([px, pz]) => {
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.22, FLOOR2_Y, 0.22), pillarMat);
-      pillar.position.set(px, FLOOR2_Y / 2, pz);
-      pillar.castShadow = true;
-      scene.add(pillar);
-    });
-
-    const glassMat = new THREE.MeshPhysicalMaterial({
-      color: '#e2e8f0',
-      transparent: true,
-      opacity: 0.24,
-      roughness: 0.1,
-    });
-    const leftRail = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.9, 0.06), glassMat);
-    leftRail.position.set(-5.7, FLOOR2_Y + 0.45, -1.65);
-    const rightRail = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.9, 0.06), glassMat);
-    rightRail.position.set(5.7, FLOOR2_Y + 0.45, -1.65);
-    scene.add(leftRail, rightRail);
-
     const shopeeBanner = new THREE.Mesh(
-      new THREE.PlaneGeometry(5.2, 0.88),
+      new THREE.PlaneGeometry(5.4, 0.88),
       new THREE.MeshBasicMaterial({
         map: createFloorSignTexture('LANTAI 2 : SHOPEE', '4 PEKERJA : ANALISIS -> EDITOR -> UPLOAD -> MANAJER', '#f97316'),
       })
     );
-    shopeeBanner.position.set(-5.7, FLOOR2_Y - 0.52, -1.55);
+    shopeeBanner.position.set(-5.7, FLOOR2_Y - 0.56, -0.13);
     scene.add(shopeeBanner);
     clickableObjects.push({ mesh: shopeeBanner, focusTarget: 'floor_shopee', label: 'Lantai 2 Shopee' });
 
-    // Central Staircase (x=0, z=0.8 -> -1.7)
-    const stairStepMat = new THREE.MeshStandardMaterial({ color: '#9c734e', roughness: 0.65 });
-    for (let s = 0; s < 10; s++) {
-      const frac = (s + 1) / 10;
-      const step = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.1, 0.32), stairStepMat);
-      step.position.set(0, frac * FLOOR2_Y - 0.12, 0.95 - frac * 2.65);
-      step.castShadow = true;
-      step.receiveShadow = true;
-      scene.add(step);
-    }
-
-    // MCP Rack & Google Flow 7-Account Pool Tower (Lantai 2 Back Center)
+    // Chamfered Glass-Front MCP Rack & Google Flow 7-Account Pool Tower (Lantai 2 Back Center)
     const mcpGroup = new THREE.Group();
     mcpGroup.position.copy(NODE_POSITIONS.mcp_rack);
     const mcpBody = new THREE.Mesh(
-      new THREE.BoxGeometry(1.6, 2.5, 0.8),
-      new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.35, metalness: 0.6 })
+      new RoundedBoxGeometry(1.6, 2.5, 0.85, 3, 0.08),
+      new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.3, metalness: 0.72 })
     );
     mcpBody.position.y = 1.25;
-    mcpGroup.add(mcpBody);
+    mcpBody.castShadow = true;
+    const mcpGlassDoor = new THREE.Mesh(
+      new RoundedBoxGeometry(1.42, 2.26, 0.04, 2, 0.02),
+      new THREE.MeshPhysicalMaterial({
+        color: '#0f172a',
+        transparent: true,
+        opacity: 0.42,
+        roughness: 0.08,
+        clearcoat: 1.0,
+      })
+    );
+    mcpGlassDoor.position.set(0, 1.25, 0.44);
+    mcpGroup.add(mcpBody, mcpGlassDoor);
     for (let i = 0; i < 4; i++) {
       const strip = new THREE.Mesh(
-        new THREE.BoxGeometry(1.3, 0.09, 0.05),
-        new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? '#0d9488' : '#22c55e' })
+        new THREE.CapsuleGeometry(0.036, 1.15, 4, 8),
+        new THREE.MeshStandardMaterial({
+          color: i % 2 === 0 ? '#14b8a6' : '#22c55e',
+          emissive: i % 2 === 0 ? '#0d9488' : '#16a34a',
+          emissiveIntensity: 1.45,
+        })
       );
-      strip.position.set(0, 0.52 + i * 0.48, 0.42);
+      strip.rotation.z = Math.PI / 2;
+      strip.position.set(0, 0.52 + i * 0.48, 0.4);
       mcpGroup.add(strip);
     }
     scene.add(mcpGroup);
@@ -677,18 +771,25 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
     const flowGroup = new THREE.Group();
     flowGroup.position.copy(NODE_POSITIONS.flow_pool);
     const flowFrame = new THREE.Mesh(
-      new THREE.BoxGeometry(2.1, 2.5, 0.85),
-      new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.35, metalness: 0.6 })
+      new RoundedBoxGeometry(2.1, 2.5, 0.88, 3, 0.09),
+      new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.28, metalness: 0.74 })
     );
     flowFrame.position.y = 1.25;
-    flowGroup.add(flowFrame);
+    flowFrame.castShadow = true;
+    const flowCrownHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.55, 0.022, 8, 28),
+      new THREE.MeshStandardMaterial({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.4 })
+    );
+    flowCrownHalo.rotation.x = Math.PI / 2;
+    flowCrownHalo.position.set(0, 2.68, 0);
+    flowGroup.add(flowFrame, flowCrownHalo);
     const flowBladeMeshes: THREE.Mesh[] = [];
     for (let i = 0; i < 8; i++) {
       const blade = new THREE.Mesh(
-        new THREE.BoxGeometry(0.18, 1.7, 0.1),
-        new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#16a34a', emissiveIntensity: 0.6 })
+        new THREE.CapsuleGeometry(0.065, 1.55, 4, 8),
+        new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#16a34a', emissiveIntensity: 1.2 })
       );
-      blade.position.set(-0.77 + i * 0.22, 1.25, 0.44);
+      blade.position.set(-0.77 + i * 0.22, 1.25, 0.43);
       flowGroup.add(blade);
       flowBladeMeshes.push(blade);
     }
@@ -726,8 +827,8 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
       group.add(floorRing);
 
       const deskTop = new THREE.Mesh(
-        new THREE.BoxGeometry(2.25, 0.08, 1.05),
-        new THREE.MeshStandardMaterial({ color: '#e7e5e4', roughness: 0.35 })
+        new RoundedBoxGeometry(2.26, 0.08, 1.08, 3, 0.036),
+        new THREE.MeshStandardMaterial({ color: '#e9e3d8', roughness: 0.32, metalness: 0.05 })
       );
       deskTop.position.set(0, 0.78, 0.1);
       deskTop.castShadow = true;
@@ -735,28 +836,57 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
       group.add(deskTop);
 
       const deskEdge = new THREE.Mesh(
-        new THREE.BoxGeometry(2.27, 0.024, 1.07),
-        new THREE.MeshBasicMaterial({ color: baseColor })
+        new RoundedBoxGeometry(2.28, 0.024, 1.09, 2, 0.012),
+        new THREE.MeshStandardMaterial({ color: baseColor, emissive: baseColor, emissiveIntensity: 0.65 })
       );
-      deskEdge.position.set(0, 0.745, 0.1);
+      deskEdge.position.set(0, 0.742, 0.1);
       group.add(deskEdge);
 
-      [-0.95, 0.95].forEach((lx) => {
-        const leg = new THREE.Mesh(
-          new THREE.BoxGeometry(0.075, 0.74, 0.8),
-          new THREE.MeshStandardMaterial({ color: '#27272a', metalness: 0.6 })
-        );
-        leg.position.set(lx, 0.37, 0.1);
-        leg.castShadow = true;
-        group.add(leg);
+      const metalMat = new THREE.MeshStandardMaterial({ color: '#27272a', metalness: 0.72, roughness: 0.28 });
+      [-0.96, 0.96].forEach((lx) => {
+        [-0.25, 0.44].forEach((lz) => {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.022, 0.74, 10), metalMat);
+          leg.position.set(lx, 0.37, lz);
+          leg.castShadow = true;
+          group.add(leg);
+        });
+        const foot = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.68, 4, 8), metalMat);
+        foot.rotation.x = Math.PI / 2;
+        foot.position.set(lx, 0.026, 0.1);
+        group.add(foot);
       });
 
-      const keyboard = new THREE.Mesh(
-        new THREE.BoxGeometry(0.5, 0.022, 0.17),
-        new THREE.MeshStandardMaterial({ color: '#18181b' })
+      // Desk mat, rounded keyboard, wireless mouse & studio coffee mug
+      const deskMat = new THREE.Mesh(
+        new RoundedBoxGeometry(0.92, 0.01, 0.38, 2, 0.004),
+        new THREE.MeshStandardMaterial({ color: '#262626', roughness: 0.85 })
       );
-      keyboard.position.set(-0.04, 0.832, 0.32);
+      deskMat.position.set(0.05, 0.822, 0.32);
+      group.add(deskMat);
+
+      const keyboard = new THREE.Mesh(
+        new RoundedBoxGeometry(0.48, 0.022, 0.16, 2, 0.008),
+        new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.4 })
+      );
+      keyboard.position.set(-0.04, 0.835, 0.32);
       group.add(keyboard);
+
+      const mouse = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.03, 0.05, 4, 8),
+        new THREE.MeshStandardMaterial({ color: '#27272a', roughness: 0.3 })
+      );
+      mouse.rotation.x = Math.PI / 2;
+      mouse.scale.set(1, 1, 0.65);
+      mouse.position.set(0.32, 0.835, 0.32);
+      group.add(mouse);
+
+      const mug = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.042, 0.036, 0.095, 14),
+        new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.35 })
+      );
+      mug.position.set(0.72, 0.865, 0.25);
+      mug.castShadow = true;
+      group.add(mug);
 
       const screenCanvas = document.createElement('canvas');
       screenCanvas.width = 512;
@@ -767,35 +897,59 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
 
       const monitorW = role === 'editor' ? 1.65 : 1.42;
       const monitorBezel = new THREE.Mesh(
-        new THREE.BoxGeometry(monitorW + 0.08, 0.8, 0.06),
-        new THREE.MeshStandardMaterial({ color: '#18181b', metalness: 0.65 })
+        new RoundedBoxGeometry(monitorW + 0.09, 0.81, 0.055, 3, 0.024),
+        new THREE.MeshStandardMaterial({ color: '#18181b', metalness: 0.7, roughness: 0.26 })
       );
       monitorBezel.position.set(0, 1.35, -0.2);
       monitorBezel.castShadow = true;
       group.add(monitorBezel);
 
       const monitorStand = new THREE.Mesh(
-        new THREE.BoxGeometry(0.1, 0.25, 0.07),
-        new THREE.MeshStandardMaterial({ color: '#52525b', metalness: 0.6 })
+        new THREE.CylinderGeometry(0.038, 0.045, 0.28, 12),
+        new THREE.MeshStandardMaterial({ color: '#71717a', metalness: 0.78, roughness: 0.25 })
       );
-      monitorStand.position.set(0, 0.92, -0.2);
-      group.add(monitorStand);
+      monitorStand.position.set(0, 0.94, -0.22);
+      const monitorBase = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.18, 0.2, 0.025, 20),
+        new THREE.MeshStandardMaterial({ color: '#3f3f46', metalness: 0.75, roughness: 0.28 })
+      );
+      monitorBase.position.set(0, 0.828, -0.2);
+      group.add(monitorStand, monitorBase);
 
       const screenPlane = new THREE.Mesh(
         new THREE.PlaneGeometry(monitorW, 0.72),
         new THREE.MeshBasicMaterial({ map: screenTexture })
       );
-      screenPlane.position.set(0, 1.35, -0.165);
+      screenPlane.position.set(0, 1.35, -0.168);
       group.add(screenPlane);
 
-      const chairMat = new THREE.MeshStandardMaterial({ color: '#27272a', roughness: 0.6 });
-      const chairSeat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.48), chairMat);
+      // Sculpted Ergonomic Swivel Chair (rounded cushion, curved backrest, armrests & 5-star caster base)
+      const chairMat = new THREE.MeshStandardMaterial({ color: '#27272a', roughness: 0.55 });
+      const chairSeat = new THREE.Mesh(new RoundedBoxGeometry(0.54, 0.09, 0.5, 3, 0.042), chairMat);
       chairSeat.position.set(0, 0.48, 0.84);
-      const chairBack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.6, 0.08), chairMat);
-      chairBack.position.set(0, 0.82, 1.06);
-      const chairPole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.42, 8), chairMat);
+      chairSeat.castShadow = true;
+      const chairBack = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.62, 0.09, 3, 0.042), chairMat);
+      chairBack.position.set(0, 0.84, 1.07);
+      chairBack.rotation.x = -0.08;
+      chairBack.castShadow = true;
+      [-0.27, 0.27].forEach((ax) => {
+        const armRest = new THREE.Mesh(new RoundedBoxGeometry(0.055, 0.04, 0.3, 2, 0.018), metalMat);
+        armRest.position.set(ax, 0.65, 0.86);
+        group.add(armRest);
+      });
+      const chairPole = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.042, 0.4, 12), metalMat);
       chairPole.position.set(0, 0.27, 0.84);
       group.add(chairSeat, chairBack, chairPole);
+      for (let w = 0; w < 5; w++) {
+        const a = (w / 5) * Math.PI * 2;
+        const spoke = new THREE.Mesh(new THREE.CapsuleGeometry(0.02, 0.24, 3, 6), metalMat);
+        spoke.rotation.z = Math.PI / 2;
+        spoke.rotation.y = a;
+        spoke.position.set(Math.cos(a) * 0.13, 0.06, 0.84 + Math.sin(a) * 0.13);
+        const caster = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), metalMat);
+        caster.position.set(Math.cos(a) * 0.25, 0.032, 0.84 + Math.sin(a) * 0.25);
+        group.add(spoke, caster);
+      }
 
       const human = buildHumanCharacter(WORKER_STYLES[workerId], baseColor, false);
       human.root.position.set(0, 0, 0.82);
@@ -860,31 +1014,29 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
       });
     };
 
-    // Kiki: Jalan di Lantai 1 memantau 4 pekerja TikTok & naik/turun tangga
+    // Kiki: Patrols Floor 1 TikTok studio & lounge without climbing up into Floor 2 worker labels
     addReminderWalker(
       'reminder-floor1',
       [
         { pos: new THREE.Vector3(-5.8, 0, 1.5), pauseSec: 2.2, lookAt: NODE_POSITIONS['tiktok-analisis'] },
-        { pos: new THREE.Vector3(-2.4, 0, 1.6), pauseSec: 2.0, lookAt: NODE_POSITIONS['tiktok-editor'] },
-        { pos: new THREE.Vector3(2.4, 0, 1.6), pauseSec: 2.0, lookAt: NODE_POSITIONS['tiktok-upload'] },
+        { pos: new THREE.Vector3(-2.4, 0, 1.5), pauseSec: 2.0, lookAt: NODE_POSITIONS['tiktok-editor'] },
+        { pos: new THREE.Vector3(0.0, 0, 1.15), pauseSec: 1.3 },
+        { pos: new THREE.Vector3(2.4, 0, 1.5), pauseSec: 2.0, lookAt: NODE_POSITIONS['tiktok-upload'] },
         { pos: new THREE.Vector3(5.8, 0, 1.5), pauseSec: 2.2, lookAt: NODE_POSITIONS['tiktok-manajer'] },
-        { pos: new THREE.Vector3(0.0, 0, 1.2), pauseSec: 0.6 },
-        { pos: new THREE.Vector3(0.0, FLOOR2_Y, -1.7), pauseSec: 1.6, lookAt: NODE_POSITIONS.flow_pool },
-        { pos: new THREE.Vector3(0.0, 0, 1.2), pauseSec: 0.8 },
       ],
       1.3,
       0
     );
 
-    // Bima: Jalan di Lantai 2 Shopee memantau 4 pekerja Shopee & Google Flow Pool
+    // Bima: Patrols Floor 2 front balcony corridor in front of Shopee stations cleanly
     addReminderWalker(
       'reminder-floor2',
       [
-        { pos: new THREE.Vector3(-5.8, FLOOR2_Y, -2.5), pauseSec: 2.2, lookAt: NODE_POSITIONS['shopee-analisis'] },
-        { pos: new THREE.Vector3(-2.6, FLOOR2_Y, -2.5), pauseSec: 2.0, lookAt: NODE_POSITIONS['shopee-editor'] },
-        { pos: new THREE.Vector3(0.2, FLOOR2_Y, -3.6), pauseSec: 2.1, lookAt: NODE_POSITIONS.flow_pool },
-        { pos: new THREE.Vector3(2.6, FLOOR2_Y, -2.5), pauseSec: 2.0, lookAt: NODE_POSITIONS['shopee-upload'] },
-        { pos: new THREE.Vector3(5.8, FLOOR2_Y, -2.5), pauseSec: 2.2, lookAt: NODE_POSITIONS['shopee-manajer'] },
+        { pos: new THREE.Vector3(-6.2, FLOOR2_Y, -1.25), pauseSec: 2.2, lookAt: NODE_POSITIONS['shopee-analisis'] },
+        { pos: new THREE.Vector3(-2.6, FLOOR2_Y, -1.25), pauseSec: 2.0, lookAt: NODE_POSITIONS['shopee-editor'] },
+        { pos: new THREE.Vector3(0.0, FLOOR2_Y, -2.35), pauseSec: 1.8, lookAt: NODE_POSITIONS.flow_pool },
+        { pos: new THREE.Vector3(2.6, FLOOR2_Y, -1.25), pauseSec: 2.0, lookAt: NODE_POSITIONS['shopee-upload'] },
+        { pos: new THREE.Vector3(6.2, FLOOR2_Y, -1.25), pauseSec: 2.2, lookAt: NODE_POSITIONS['shopee-manajer'] },
       ],
       1.2,
       2.1
@@ -895,12 +1047,12 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
     // =========================================================================
     const ticketGroup = new THREE.Group();
     const ticketCard = new THREE.Mesh(
-      new THREE.BoxGeometry(0.44, 0.3, 0.08),
-      new THREE.MeshStandardMaterial({ color: '#d94e28', emissive: '#d94e28', emissiveIntensity: 0.65 })
+      new RoundedBoxGeometry(0.42, 0.28, 0.08, 3, 0.03),
+      new THREE.MeshStandardMaterial({ color: '#fb923c', emissive: '#ea580c', emissiveIntensity: 1.5 })
     );
     const ticketHalo = new THREE.Mesh(
-      new THREE.RingGeometry(0.3, 0.36, 22),
-      new THREE.MeshBasicMaterial({ color: '#fef08a', side: THREE.DoubleSide })
+      new THREE.TorusGeometry(0.32, 0.022, 8, 28),
+      new THREE.MeshStandardMaterial({ color: '#fef08a', emissive: '#facc15', emissiveIntensity: 1.4 })
     );
     ticketGroup.add(ticketCard, ticketHalo);
     ticketGroup.visible = false;
@@ -987,15 +1139,21 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
 
     const applySceneTheme = (mode: 'light' | 'dark') => {
       const isLight = mode === 'light';
-      const bgHex = isLight ? '#ece9e1' : '#111110';
-      scene.background = new THREE.Color(bgHex);
-      scene.fog = new THREE.FogExp2(bgHex, isLight ? 0.007 : 0.01);
-      floor1Mat.color.set(isLight ? '#f4f1ea' : '#22211e');
-      floor2Mat.color.set(isLight ? '#eae6dc' : '#292723');
-      backWallMat.color.set(isLight ? '#e2ddd2' : '#1b1a18');
-      ambient.intensity = isLight ? 1.15 : 0.95;
-      hemi.intensity = isLight ? 1.05 : 0.9;
-      mainDir.intensity = isLight ? 1.95 : 1.8;
+      const fogHex = isLight ? '#d4e2f0' : '#121b2e';
+      skyDome.uniforms.topColor.value.set(isLight ? '#6ba7df' : '#0a1020');
+      skyDome.uniforms.midColor.value.set(isLight ? '#bed8f0' : '#162542');
+      skyDome.uniforms.bottomColor.value.set(isLight ? '#f4ebdc' : '#382436');
+      scene.fog = new THREE.FogExp2(fogHex, isLight ? 0.004 : 0.006);
+      scene.environmentIntensity = isLight ? 0.42 : 0.36;
+      villaHouse.setTheme(mode);
+      ambient.intensity = isLight ? 0.48 : 0.32;
+      hemi.intensity = isLight ? 0.62 : 0.44;
+      mainDir.intensity = isLight ? 1.28 : 1.02;
+      mainDir.color.set(isLight ? '#fffaf0' : '#ffd8b0');
+      rimDir.intensity = isLight ? 0.35 : 0.68;
+      renderer.toneMappingExposure = isLight ? 0.95 : 1.05;
+      bloomPass.strength = isLight ? 0.06 : 0.19;
+      moteMat.opacity = isLight ? 0.16 : 0.48;
     };
     themeSyncFnRef.current = applySceneTheme;
     applySceneTheme(themeRef.current);
@@ -1128,6 +1286,8 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
+        composer.setSize(w, h);
+        bloomPass.setSize(w, h);
       }
     });
     resizeObserver.observe(container);
@@ -1320,6 +1480,10 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
         }
       }
 
+      villaHouse.update(t);
+      ambientMotes.rotation.y = t * 0.022;
+      ambientMotes.position.y = Math.sin(t * 0.45) * 0.18;
+
       if (now - lastScreenUpdate > 150) {
         lastScreenUpdate = now;
         Object.values(deskRigs).forEach((rig) => drawMonitorScreen(rig, t));
@@ -1337,22 +1501,24 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
             id,
             x: (tempVec.x * 0.5 + 0.5) * w,
             y: (-tempVec.y * 0.5 + 0.5) * h,
+            w,
+            h,
             visible: tempVec.z < 1 && tempVec.z > -1,
           };
         };
 
         Object.values(deskRigs).forEach((rig) => {
-          pushAnchor(rig.workerId, NODE_POSITIONS[rig.workerId].clone().add(new THREE.Vector3(0, 2.25, 0.45)));
+          pushAnchor(rig.workerId, NODE_POSITIONS[rig.workerId].clone().add(new THREE.Vector3(0, 2.05, 0.35)));
         });
         roamingReminders.forEach((rw) => {
-          pushAnchor(rw.workerId, rw.rig.root.position.clone().add(new THREE.Vector3(0, 2.2, 0)));
+          pushAnchor(rw.workerId, rw.rig.root.position.clone().add(new THREE.Vector3(0, 1.25, 0)));
         });
-        pushAnchor('flow_pool', new THREE.Vector3(0.1, FLOOR2_Y + 2.85, -6.8));
+        pushAnchor('flow_pool', new THREE.Vector3(0.1, FLOOR2_Y + 3.45, -6.8));
 
         setAnchors(nextAnchors);
       }
 
-      renderer.render(scene, camera);
+      composer.render();
     };
 
     frameId = requestAnimationFrame(animate);
@@ -1364,6 +1530,15 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
       controls.dispose();
+      villaHouse.dispose();
+      moteGeom.dispose();
+      moteMat.dispose();
+      skyDome.mesh.geometry.dispose();
+      (skyDome.mesh.material as THREE.Material).dispose();
+      envRenderTarget.dispose();
+      pmremGenerator.dispose();
+      bloomPass.dispose();
+      composer.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -1395,6 +1570,9 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
               const anc = anchors[wId];
               if (!anc || !anc.visible) return null;
               const meta = WORKER_META[wId];
+              if (selectedNode === 'floor_tiktok' && meta.floor !== 'tiktok') return null;
+              if (selectedNode === 'floor_shopee' && meta.floor !== 'shopee') return null;
+              if (anc.y < 64 || anc.y > anc.h - 28 || anc.x < 44 || anc.x > anc.w - 44) return null;
               const role = meta.role as AgentId;
               const agent = state.agents[role];
               const isFloorActive =
@@ -1436,37 +1614,47 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
               );
             })}
 
-          {/* Walking Reminder Staff Speech Bubbles (Clickable to Chat!) */}
+          {/* Walking Reminder Staff Compact Pills (Clickable to Chat!) */}
           {(['reminder-floor1', 'reminder-floor2'] as const).map((remWorkerId) => {
             const anc = anchors[remWorkerId];
             if (!anc || !anc.visible) return null;
             const floor = remWorkerId === 'reminder-floor1' ? 'tiktok' : 'shopee';
+            if (selectedNode === 'floor_tiktok' && floor !== 'tiktok') return null;
+            if (selectedNode === 'floor_shopee' && floor !== 'shopee') return null;
+            if (anc.y < 64 || anc.y > anc.h - 32 || anc.x < 54 || anc.x > anc.w - 54) return null;
             const rem = activeReminders.find((r) => r.floor === floor) ?? activeReminders[0];
+            const showSubtitle = selectedNode !== 'overview' && anc.w >= 760;
 
             return (
               <button
                 key={remWorkerId}
                 type="button"
+                title={rem ? rem.title : 'Klik untuk ngobrol & cek laporan lantai'}
                 onClick={() => onSelectWorkerToChat(remWorkerId)}
                 style={{
                   left: `${anc.x}px`,
                   top: `${anc.y}px`,
                   transform: 'translate(-50%, -100%)',
                 }}
-                className="pointer-events-auto absolute max-w-[195px] rounded-lg border-2 border-[#d94e28] bg-white px-2.5 py-1.5 text-left shadow-md hover:bg-[#f6f4ef] dark:bg-[#191816] dark:text-[#f4f2ed] dark:hover:bg-[#22201d] transition"
+                className="pointer-events-auto absolute max-w-[160px] rounded-md border border-[#d94e28] bg-white/95 px-2 py-0.5 text-left shadow-sm hover:bg-[#f6f4ef] dark:bg-[#191816]/95 dark:text-[#f4f2ed] dark:hover:bg-[#22201d] transition"
               >
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#d94e28]">
+                <div className="flex items-center gap-1 text-[10.5px] font-semibold text-[#d94e28]">
                   <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span className="truncate">{WORKER_META[remWorkerId].shortName}</span>
                 </div>
-                <div className="mt-0.5 text-[11px] leading-snug text-[#141413] dark:text-[#f4f2ed] line-clamp-2">
-                  {rem ? rem.title : 'Klik untuk ngobrol & cek laporan lantai'}
-                </div>
+                {showSubtitle && rem && (
+                  <div className="truncate text-[10px] text-[#57544e] dark:text-[#a39e94]">
+                    {rem.title}
+                  </div>
+                )}
               </button>
             );
           })}
 
-          {anchors.flow_pool?.visible && (
+          {anchors.flow_pool?.visible &&
+            selectedNode !== 'floor_tiktok' &&
+            anchors.flow_pool.y >= 64 &&
+            anchors.flow_pool.y <= anchors.flow_pool.h - 24 && (
             <button
               type="button"
               onClick={() => onSelectNode('flow_pool')}
@@ -1475,9 +1663,9 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
                 top: `${anchors.flow_pool.y}px`,
                 transform: 'translate(-50%, -100%)',
               }}
-              className="pointer-events-auto absolute rounded-md px-2.5 py-1 border border-[#e2ddd3] bg-white text-[11px] font-medium tabular-nums text-[#141413] shadow-sm dark:border-[#2d2a26] dark:bg-[#191816] dark:text-[#f4f2ed]"
+              className="pointer-events-auto absolute rounded-md px-2 py-0.5 border border-[#e2ddd3] bg-white/95 text-[10.5px] font-medium tabular-nums text-[#141413] shadow-sm dark:border-[#2d2a26] dark:bg-[#191816]/95 dark:text-[#f4f2ed]"
             >
-              MCP & Flow Pool: {totalFlowRemaining}/{totalFlowCapacity}
+              MCP Pool: {totalFlowRemaining}/{totalFlowCapacity}
             </button>
           )}
         </div>
@@ -1487,6 +1675,8 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
       <div
         role="toolbar"
         aria-label="Kamera Ruangan 3D"
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
         className="absolute top-3 left-3 right-3 sm:right-auto z-10 flex flex-wrap items-center gap-1 rounded-lg border border-[#e2ddd3] bg-white/90 p-1 backdrop-blur-md shadow-sm dark:border-[#2d2a26] dark:bg-[#191816]/90"
       >
         {(Object.keys(CAMERA_PRESETS) as CameraFocusTarget[]).map((key) => (
@@ -1504,6 +1694,22 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
           </button>
         ))}
         <div className="h-4 w-px bg-[#e2ddd3] dark:bg-[#2d2a26] mx-0.5" />
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowRoof((v) => !v);
+          }}
+          title={showRoof ? 'Sembunyikan atap rumah' : 'Tampilkan atap rumah penuh'}
+          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+            showRoof
+              ? 'text-[#57544e] hover:text-[#141413] dark:text-[#a39e94] dark:hover:text-[#f4f2ed]'
+              : 'bg-[#efece5] text-[#d94e28] dark:bg-[#2a2723] dark:text-[#e05a34]'
+          }`}
+        >
+          <Home className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{showRoof ? 'Atap' : 'Buka Atap'}</span>
+        </button>
         <button
           type="button"
           aria-label={showLabels ? 'Sembunyikan label 3D' : 'Tampilkan label 3D'}

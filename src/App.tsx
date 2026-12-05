@@ -4,43 +4,44 @@ import { useOfficeSocket } from './lib/api';
 import { Office3DCanvas, type CameraFocusTarget } from './components/Office3DCanvas';
 import { TopCommandBar } from './components/TopCommandBar';
 import { OverviewTab } from './components/OverviewTab';
+import { ConnectionsTab } from './components/ConnectionsTab';
 import { AgentsBrainTab } from './components/AgentsBrainTab';
-import { McpPoolTab } from './components/McpPoolTab';
 import { SkillsStoryboardTab } from './components/SkillsStoryboardTab';
 import { QueueAnalyticsTab } from './components/QueueAnalyticsTab';
 import { OrchestrationTab } from './components/OrchestrationTab';
 import { WorkerChatTab } from './components/WorkerChatTab';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
+import { apiRequest } from './lib/api';
 import {
   Activity,
-  BarChart3,
-  BookOpen,
   Building2,
   ChevronLeft,
   ChevronRight,
   Cpu,
-  Layers,
   Loader2,
   MessageSquare,
   Sliders,
   X,
 } from 'lucide-react';
 
-type AdminTabId = 'overview' | 'chat' | 'agents' | 'mcp' | 'skills' | 'analytics' | 'orchestration';
+type AdminTabId = 'mulai' | 'koneksi' | 'obrolan' | 'lainnya';
+type AdvancedSubTabId = 'analytics' | 'agents' | 'skills' | 'orchestration';
 export type StudioTheme = 'light' | 'dark';
 export type ViewMode = '3d' | 'split' | 'admin';
 
 function getViewModeFromPath(): ViewMode {
   if (typeof window === 'undefined') return 'split';
   const p = window.location.pathname.toLowerCase();
-  if (p.startsWith('/admin')) return 'admin';
-  if (p.startsWith('/3d')) return '3d';
+  const h = window.location.hash.toLowerCase();
+  if (p.startsWith('/admin') || h.startsWith('#/admin')) return 'admin';
+  if (p.startsWith('/3d') || h.startsWith('#/3d')) return '3d';
   return 'split';
 }
 
 export function App() {
   const { state, latestEvent, wsConnected, error, refreshState } = useOfficeSocket();
-  const [activeTab, setActiveTab] = useState<AdminTabId>('overview');
+  const [activeTab, setActiveTab] = useState<AdminTabId>('mulai');
+  const [advancedSubTab, setAdvancedSubTab] = useState<AdvancedSubTabId>('analytics');
   const [selectedNode, setSelectedNode] = useState<CameraFocusTarget>('overview');
   const [selectedWorkerId, setSelectedWorkerId] = useState<WorkerNodeId>('reminder-floor1');
   const [focusedAgent, setFocusedAgent] = useState<AgentId>('editor');
@@ -121,14 +122,15 @@ export function App() {
       if (viewMode === '3d') {
         handleChangeViewMode('split');
       }
-      if (activeTab !== 'overview') {
-        setActiveTab('agents');
+      if (activeTab !== 'mulai') {
+        setActiveTab('lainnya');
+        setAdvancedSubTab('agents');
       }
     } else if (target === 'flow_pool') {
       if (viewMode === '3d') {
         handleChangeViewMode('split');
       }
-      setActiveTab('mcp');
+      setActiveTab('koneksi');
     }
   };
 
@@ -141,7 +143,7 @@ export function App() {
     if (viewMode === '3d') {
       handleChangeViewMode('split');
     }
-    setActiveTab('chat');
+    setActiveTab('obrolan');
   };
 
   const handleInspectJob = (job: VideoJob) => {
@@ -149,20 +151,29 @@ export function App() {
     if (viewMode === '3d') {
       handleChangeViewMode('split');
     }
-    setActiveTab('skills');
+    setActiveTab('lainnya');
+    setAdvancedSubTab('skills');
   };
 
   const handlePlayVideoById = (jobId?: string) => {
     if (!state) return;
     const found =
       (jobId ? state.jobs.find((j) => j.id === jobId) : null) ??
-      state.jobs.find((j) => j.status === 'completed' && j.storyboard.length > 0) ??
+      state.jobs.find((j) => j.status === 'completed' && (j.videoUrl || j.storyboard.length > 0)) ??
       state.jobs.find((j) => j.storyboard.length > 0) ??
       null;
     if (found) {
       setPlayingVideoJob(found);
     }
   };
+
+  const isSimpleMode = (state?.config?.uiExperienceMode ?? 'simple') !== 'pro';
+
+  useEffect(() => {
+    if (isSimpleMode && activeTab === 'lainnya') {
+      setActiveTab('mulai');
+    }
+  }, [isSimpleMode, activeTab]);
 
   // R-27: Explicit Loading and Error states with actionable retry
   if (!state) {
@@ -174,7 +185,7 @@ export function App() {
           {error && (
             <div className="mt-2 space-y-2">
               <p className="rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
-                Koneksi gagal: {error}. Pastikan backend `npm start` berjalan.
+                Koneksi gagal: {error}. Pastikan server backend berjalan (npm run dev / npm start).
               </p>
               <button
                 type="button"
@@ -193,78 +204,134 @@ export function App() {
   const navGroups: Array<{
     groupLabel: string;
     items: Array<{ id: AdminTabId; label: string; icon: ReactNode }>;
-  }> = [
-    {
-      groupLabel: 'Operasional',
-      items: [
-        { id: 'overview', label: 'Studio Langsung', icon: <Activity className="h-4 w-4 shrink-0" aria-hidden="true" /> },
-        { id: 'chat', label: 'Ngobrol & Pengingat', icon: <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" /> },
-        { id: 'analytics', label: 'Antrean & Biaya', icon: <BarChart3 className="h-4 w-4 shrink-0" aria-hidden="true" /> },
-      ],
-    },
-    {
-      groupLabel: 'Konfigurasi Agen & MCP',
-      items: [
-        { id: 'agents', label: 'Otak & Agen', icon: <Sliders className="h-4 w-4 shrink-0" aria-hidden="true" /> },
-        { id: 'mcp', label: 'MCP & Flow Pool', icon: <Cpu className="h-4 w-4 shrink-0" aria-hidden="true" /> },
-        { id: 'skills', label: 'Skill & 12-Panel', icon: <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" /> },
-        { id: 'orchestration', label: 'Orkestrator', icon: <Layers className="h-4 w-4 shrink-0" aria-hidden="true" /> },
-      ],
-    },
-  ];
+  }> = isSimpleMode
+    ? [
+        {
+          groupLabel: 'Studio Otomatis',
+          items: [
+            { id: 'mulai', label: 'Mulai Otomatis', icon: <Activity className="h-4 w-4 shrink-0" aria-hidden="true" /> },
+            { id: 'koneksi', label: 'Akun & Login', icon: <Cpu className="h-4 w-4 shrink-0" aria-hidden="true" /> },
+            { id: 'obrolan', label: 'Chat Tim AI', icon: <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" /> },
+          ],
+        },
+      ]
+    : [
+        {
+          groupLabel: 'Utama',
+          items: [
+            { id: 'mulai', label: 'Mulai & Video', icon: <Activity className="h-4 w-4 shrink-0" aria-hidden="true" /> },
+            { id: 'koneksi', label: 'MCP & Akun', icon: <Cpu className="h-4 w-4 shrink-0" aria-hidden="true" /> },
+            { id: 'obrolan', label: 'Obrolan Tim', icon: <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" /> },
+          ],
+        },
+        {
+          groupLabel: 'Pengaturan',
+          items: [
+            { id: 'lainnya', label: 'Otak & Log', icon: <Sliders className="h-4 w-4 shrink-0" aria-hidden="true" /> },
+          ],
+        },
+      ];
 
   const allTabs = navGroups.flatMap((g) => g.items);
 
   const renderAdminContent = () => (
     <>
-      {activeTab === 'overview' && (
+      {activeTab === 'mulai' && (
         <OverviewTab
           state={state}
-          onFocusNode={(node) => {
-            handleSelect3DNode(node);
-            if (viewMode === 'admin') {
-              handleChangeViewMode('split');
-            }
-          }}
+          onGoToTab={setActiveTab}
           onInspectJob={handleInspectJob}
           onPlayVideo={setPlayingVideoJob}
           onChatWithWorker={handleSelectWorkerToChat}
         />
       )}
-      {activeTab === 'chat' && (
+      {activeTab === 'koneksi' && <ConnectionsTab state={state} />}
+      {activeTab === 'obrolan' && (
         <WorkerChatTab
           state={state}
           selectedWorkerId={selectedWorkerId}
           onSelectWorker={setSelectedWorkerId}
         />
       )}
-      {activeTab === 'agents' && (
-        <AgentsBrainTab
-          state={state}
-          focusedAgent={focusedAgent}
-          onSelectAgent={(id) => {
-            setFocusedAgent(id);
-            setSelectedNode(id);
-          }}
-        />
+      {activeTab === 'lainnya' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] pb-3 dark:border-[#2d2a26]">
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['analytics', 'Antrean & Biaya'],
+                  ['agents', 'Model AI & Prompt'],
+                  ['skills', 'Skill 12-Panel'],
+                  ['orchestration', 'Developer Blueprints'],
+                ] as Array<[AdvancedSubTabId, string]>
+              ).map(([subId, label]) => (
+                <button
+                  key={subId}
+                  type="button"
+                  onClick={() => setAdvancedSubTab(subId)}
+                  className={`min-h-[32px] rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                    advancedSubTab === subId
+                      ? 'border-[#d94e28] bg-[#d94e28] text-white'
+                      : 'border-[#e2ddd3] bg-white text-[#57544e] hover:text-[#141413] dark:border-[#2d2a26] dark:bg-[#191816] dark:text-[#a39e94]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1 rounded-md border border-[#e2ddd3] bg-white p-0.5 text-xs dark:border-[#2d2a26] dark:bg-[#191816]">
+              <span className="px-1.5 text-[11px] text-[#57544e] dark:text-[#a39e94]">Speed Sim:</span>
+              {([1, 5, 20, 60] as const).map((sp) => (
+                <button
+                  key={sp}
+                  type="button"
+                  onClick={() =>
+                    void apiRequest('/api/config', {
+                      method: 'PATCH',
+                      body: JSON.stringify({ simSpeed: sp }),
+                    })
+                  }
+                  className={`rounded px-2 py-0.5 font-mono text-[11px] ${
+                    state.config.simSpeed === sp
+                      ? 'bg-[#efece5] text-[#141413] font-semibold dark:bg-[#2a2723] dark:text-[#f4f2ed]'
+                      : 'text-[#57544e] dark:text-[#a39e94]'
+                  }`}
+                >
+                  {sp}x
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {advancedSubTab === 'analytics' && (
+            <QueueAnalyticsTab
+              state={state}
+              onInspectJob={handleInspectJob}
+              onPlayVideo={setPlayingVideoJob}
+            />
+          )}
+          {advancedSubTab === 'agents' && (
+            <AgentsBrainTab
+              state={state}
+              focusedAgent={focusedAgent}
+              onSelectAgent={(id) => {
+                setFocusedAgent(id);
+                setSelectedNode(id);
+              }}
+            />
+          )}
+          {advancedSubTab === 'skills' && (
+            <SkillsStoryboardTab
+              state={state}
+              inspectedJob={inspectedJob}
+              onSelectJob={setInspectedJob}
+              onPlayVideo={setPlayingVideoJob}
+            />
+          )}
+          {advancedSubTab === 'orchestration' && <OrchestrationTab state={state} />}
+        </div>
       )}
-      {activeTab === 'mcp' && <McpPoolTab state={state} />}
-      {activeTab === 'skills' && (
-        <SkillsStoryboardTab
-          state={state}
-          inspectedJob={inspectedJob}
-          onSelectJob={setInspectedJob}
-          onPlayVideo={setPlayingVideoJob}
-        />
-      )}
-      {activeTab === 'analytics' && (
-        <QueueAnalyticsTab
-          state={state}
-          onInspectJob={handleInspectJob}
-          onPlayVideo={setPlayingVideoJob}
-        />
-      )}
-      {activeTab === 'orchestration' && <OrchestrationTab state={state} />}
     </>
   );
 

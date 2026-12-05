@@ -1,3 +1,4 @@
+import path from 'path';
 import type {
   AgentConfig,
   AgentId,
@@ -11,59 +12,87 @@ import type {
   UploadAccount,
 } from '../shared/types';
 
+export const DEFAULT_MODEL_FILE = path.resolve(
+  process.cwd(),
+  'data',
+  'assets',
+  'models',
+  'default-model-cewek.jpg'
+);
+export const DEFAULT_MODEL_PUBLIC_URL = '/api/assets/models/default-model-cewek.jpg';
+export const DEFAULT_MODEL_VISUAL_DESC =
+  'wanita muda Indonesia usia awal 20-an berambut sebahu hitam bergelombang natural, mengenakan atasan rajut sage pastel dan celana krem rapi, tersenyum ramah di ruang tamu/kamar modern cerah';
+
 export const DEFAULT_SKILLS: SkillDefinition[] = [
   {
-    id: 'skill-storyboard-12-panel',
-    name: 'Storyboard 12 Panel (10 Detik Affiliate)',
+    id: 'skill-prompt-affiliate-furniture',
+    name: 'prompt-affliate-furniture',
     category: 'storyboard',
     description:
-      'Meracik prompt visual 12 panel super padat dalam durasi 10 detik (0.83 detik/panel) untuk Google Flow dengan anti-distorsi tangan & produk.',
-    tokenFootprint: 2850,
+      'Skill khusus produk furniture & perlengkapan rumah: 12-panel storyboard + Canvas 1 prompt video 10s anti-grid (wajib ukuran cm & kekokohan material) + Canvas 2 caption & tepat 5 hashtag.',
+    tokenFootprint: 3100,
     updatedAt: new Date().toISOString(),
-    content: `# SKILL: Affiliate Video 12-Panel Storyboard (10 Seconds)
+    content: `---
+name: prompt-affliate-furniture
+description: Otomatis membuat gambar storyboard 12 panel dan prompt video iklan TikTok Affiliate produk furniture & perlengkapan rumah berdurasi 10 detik full dialog padat informasi (termasuk ukuran cm, keunggulan material, dan manfaat) tanpa jeda kosong serta bebas grid di frame 0.
+---
+PERAN UTAMA: Creative Director & AI Prompt Engineer spesialis iklan pendek TikTok Affiliate produk furniture dan perlengkapan rumah menggunakan DUA FOTO (FOTO PRODUK dan FOTO MODEL).
 
-## Tujuan
-Menghasilkan video pendek affiliate 10 detik yang sangat padat, high-retention, dan konversi tinggi untuk TikTok & Shopee Video.
+LANGKAH 1: ANALISIS VISUAL PRODUK & MODEL
+- Identifikasi nama, jenis, warna, material, ukuran P x L x T dalam cm, kekokohan, dan skenario pemakaian model di ruangan estetik.
 
-## Aturan Struktur 12 Panel (10 Detik Total)
-- Panel 1 (0.0s - 0.8s): **Visual Hook** — Close-up masalah nyata / ekspresi terkejut + produk muncul cepat.
-- Panel 2 (0.8s - 1.6s): **Pain Point** — Adegan problem yang bikin scroll berhenti.
-- Panel 3 (1.6s - 2.5s): **Product Reveal** — Transisi whip-pan ke produk hero dengan pencahayaan studio bersih.
-- Panel 4 (2.5s - 3.3s): **Feature Demo 1** — Demonstrasi fitur utama secara makro (hindari jari menutupi label).
-- Panel 5 (3.3s - 4.2s): **Feature Demo 2** — Uji ketahanan / tekstur / performa real-time.
-- Panel 6 (4.2s - 5.0s): **Before vs After** — Split frame kontras hasil pemakaian.
-- Panel 7 (5.0s - 5.8s): **Social Proof / Lifestyle** — Pemakaian di skenario harian estetik.
-- Panel 8 (5.8s - 6.7s): **Detail Close-Up** — Tekstur, port, atau material premium.
-- Panel 9 (6.7s - 7.5s): **Value Anchor** — Visual perbandingan hemat / bonus paket.
-- Panel 10 (7.5s - 8.3s): **Urgency Flash** — Keranjang kuning / badge promo berdenyut.
-- Panel 11 (8.3s - 9.2s): **Hero Pose** — Produk tampil utuh dengan angle 45 derajat stabil.
-- Panel 12 (9.2s - 10.0s): **CTA Endcard** — Panah ke keranjang kiri bawah + senyum yakin.
+LANGKAH 2: STORYBOARD 12-PANEL (10 DETIK)
+- Panel 1 (0-0.8s): Scene 1 - Hook | Model menunjukkan produk dengan antusias + SFX: Whoosh!
+- Panel 2 (0.8-1.6s): Scene 2 - Keunggulan Fisik & Ukuran cm | Dimensi/kekokohan dari dekat + SFX: Klik/Pop!
+- Panel 3 (1.6-2.5s): Scene 3 - Variasi & Detail kompartemen + SFX: Pop Pop!
+- Panel 4 (2.5-3.3s): Scene 4 - Penggunaan Nyata menata barang estetik + SFX: Ding!
+- Panel 5 (3.3-4.2s): Scene 5 - Daya Tahan Material close-up tangan menguji kekokohan + SFX: Click/Stretch!
+- Panel 6 (4.2-5.0s): Scene 6 - Kemudahan Perawatan/Roda/Lipat + SFX: Splash/Swoosh!
+- Panel 7 (5.0-5.8s): Scene 7 - Bukti Nyata Before-After ruangan rapi + SFX: Ting!
+- Panel 8 (5.8-6.7s): Scene 8 - Kepraktisan & Hemat Tempat + SFX: Whoosh/Klik!
+- Panel 9 (6.7-7.5s): Scene 9 - Estetika & Nilai Ekonomis + SFX: Ding!
+- Panel 10 (7.5-8.3s): Scene 10 - Kelengkapan & pose jempol puas + SFX: Pop!
+- Panel 11 (8.3-9.2s): Scene 11 - Urgensi Promo Stok Terbatas + SFX: Whoosh!
+- Panel 12 (9.2-10.0s): Scene 12 - Closing CTA Hero Shot Klik Keranjang Kuning + Ding!
 
-## Aturan Anti-Distorsi Google Flow
-- Gunakan deskripsi posisi tangan yang jelas ("holding gently by the lower base, five fingers visible naturally, product label sharp and undistorted").
-- Hindari gerakan jari terlalu cepat di panel close-up.
-- Jika terdeteksi distorsi produk/tangan oleh QA, trigger retry otomatis dengan prompt kamera lebih stabil (tripod/dolly).`,
+LANGKAH 3: BLOK KODE #1 PROMPT VIDEO (PADAT 10 DETIK, ANTI-GRID FRAME 0 & FULL INFORMASI)
+1. DILARANG MENYEBUT KATA "GRID", "KOLASE", "COLLAGE", "SPLIT-SCREEN", ATAU "STORYBOARD" di dalam teks Prompt Video Blok Kode #1. Buka langsung kamera live-action full-screen vertical 9:16 1080x1920 sejak detik 0.00.
+2. ALUR FULL NGOMONG 0.00-9.80 detik: total 22-26 kata Bahasa Indonesia padat informasi dibagi dalam 4 Act (2 baris subtitle sinkron per Act). Wajib sebutkan ukuran cm dan 2 keunggulan material/kekokohan di Act 2.
+3. DILARANG menyebut keranjang kuning sebelum detik 7.5! CTA "klik keranjang kuning sekarang" HANYA SATU KALI di penutup Act 4 (7.50-9.80s).
+4. Subtitle warna-warni (kuning cerah, biru elektrik, hijau neon, outline hitam tebal) tampil per baris pendek (3-4 kata) sinkron 100% dengan ucapan model.
+
+LANGKAH 4: BLOK KODE #2 CAPTION & TEPAT 5 HASHTAG
+- 1-2 kalimat caption natural mengarahkan ke keranjang kuning + tepat 5 hashtag relevan (#RacunTikTok #TikTokShop + 3 spesifik).`,
   },
   {
-    id: 'skill-line-by-line-subtitle',
-    name: 'Dialog Padat & Line-by-Line Subtitle Sync',
+    id: 'skill-prompt-affiliate-bebas',
+    name: '10-s-tiktok-affiliate-storyboard-video-prompt-generator-10s',
     category: 'subtitle',
     description:
-      'Menyusun narasi voiceover padat max 28–34 kata per 10 detik dan subtitle baris-demi-baris sinkron per panel.',
-    tokenFootprint: 1450,
+      'Skill produk umum/bebas (beauty, gadget, fashion, elektronik, dll): 12-panel storyboard + Canvas 1 prompt video 10s anti-grid (subtitle line-by-line sinkron) + Canvas 2 Judul singkat max 8 kata, Caption inti & max 5 hashtag.',
+    tokenFootprint: 2950,
     updatedAt: new Date().toISOString(),
-    content: `# SKILL: Dense Affiliate Voiceover & Line-by-Line Subtitle
+    content: `---
+name: 10-s-tiktok-affiliate-storyboard-video-prompt-generator-10s
+description: Otomatis membuat gambar storyboard 12 panel dan prompt video iklan TikTok Affiliate 10 detik full dialog padat informasi dari awal sampai akhir tanpa jeda kosong, bebas grid di frame 0, serta teks subtitle per baris (line-by-line) di layar yang sinkron 100% dengan ucapan suara.
+---
+PERAN UTAMA: Creative Director & AI Prompt Engineer spesialis iklan pendek TikTok Affiliate e-commerce untuk berbagai jenis produk (produk bebas) menggunakan FOTO PRODUK dan FOTO MODEL.
 
-## Aturan Penulisan
-1. Total durasi 10 detik = maksimal 30 kata bahasa Indonesia santai & punchy.
-2. Setiap panel (0.8s) maksimal 2–4 kata di layar agar terbaca dalam sepersekian detik.
-3. Gunakan pola **Hook -> Agitate -> Proof -> CTA Keranjang**.
-4. Jangan gunakan kata terlarang platform ("jamin sembuh 100%", "gratis ongkir palsu", klaim medis berlebihan).
+LANGKAH 1: ANALISIS VISUAL PRODUK DAN MODEL
+- Identifikasi nama, jenis, warna, fitur fisik, material, karakteristik visual model, dan aksi penggunaan nyata yang paling masuk akal sesuai jenis produk.
 
-## Format Output Subtitle
-- Baris 1-2: Hook rasa penasaran ("Serius masih gini?")
-- Baris 3-8: Solusi + bukti visual cepat
-- Baris 9-12: Harga/promo & CTA ("Cek keranjang kuning sekarang!")`,
+LANGKAH 2: STORYBOARD 12-PANEL (10 DETIK)
+- Panel 1 (0-0.8s) Hook, Panel 2 (0.8-1.6s) Keunggulan Fisik, Panel 3 (1.6-2.5s) Variasi & Detail, Panel 4 (2.5-3.3s) Penggunaan Nyata, Panel 5 (3.3-4.2s) Daya Tahan Material, Panel 6 (4.2-5.0s) Kemudahan Perawatan/Fitur 2, Panel 7 (5.0-5.8s) Bukti Nyata Before-After, Panel 8 (5.8-6.7s) Kepraktisan, Panel 9 (6.7-7.5s) Estetika & Nilai, Panel 10 (7.5-8.3s) Kelengkapan, Panel 11 (8.3-9.2s) Urgensi Promo, Panel 12 (9.2-10.0s) Closing CTA Klik Keranjang Kuning.
+
+LANGKAH 3: CANVAS 1 PROMPT VIDEO 10 DETIK (ANTI-GRID FRAME 0 & SUBTITLE PER BARIS)
+1. DILARANG MENYEBUT KATA "GRID", "KOLASE", "COLLAGE", "SPLIT-SCREEN", ATAU "STORYBOARD" di teks Prompt Video! Mulai langsung dengan single continuous live-action camera 9:16 sejak 0.00s.
+2. Full dialog Bahasa Indonesia 22-26 kata padat informasi (~2.4 kata/detik) dipecah rata menjadi 4 Act, masing-masing 2 baris subtitle sinkron (3-4 kata per baris).
+3. DILARANG menyebut keranjang kuning sebelum detik 7.5; CTA "klik keranjang kuning sekarang" hanya satu kali di Act 4 (7.50-9.80s).
+
+LANGKAH 4: CANVAS 2 JUDUL, CAPTION INTI & MAKSIMAL 5 HASHTAG
+- Judul singkat menarik (1 baris, maksimal 8 kata).
+- Caption inti singkat padat 1-2 kalimat mengarah ke keranjang kuning.
+- Maksimal 5 hashtag TikTok relevan.`,
   },
   {
     id: 'skill-anti-shadowban-upload',
@@ -129,8 +158,8 @@ export const DEFAULT_AGENTS: Record<AgentId, AgentConfig> = {
     accentColor: '#a855f7',
     modelId: 'claude-3.7-sonnet',
     systemPrompt:
-      'Anda adalah Agen Editor Kreatif. Muat skill Storyboard 12 Panel & Line-by-Line Subtitle. Racik prompt visual anti-distorsi 10 detik, panggil Google Flow MCP, dan tangani retry/rotasi akun otomatis bila kredit habis atau rate limit.',
-    skillIds: ['skill-storyboard-12-panel', 'skill-line-by-line-subtitle'],
+      'Anda adalah Agen Editor Kreatif. Otomatis pilih skill `prompt-affliate-furniture` untuk produk furniture/rumah atau `10-s-tiktok-affiliate-storyboard-video-prompt-generator-10s` untuk produk bebas. Rancang 12-panel storyboard, Canvas 1 prompt video 10s anti-grid (sertakan Foto Model Cewek + Foto Produk), dan Canvas 2 Judul, Caption & 5 Hashtag lalu jalankan Google Flow MCP.',
+    skillIds: ['skill-prompt-affiliate-furniture', 'skill-prompt-affiliate-bebas'],
     mcpServerIds: ['google-flow-mcp'],
     memoryResetPerCycle: true,
     tokenRangeMin: 6000,
@@ -191,6 +220,7 @@ export const DEFAULT_FLOW_ACCOUNTS: GoogleFlowAccount[] = [
     id: 'flow-01',
     label: 'Flow Pool #01 (Primary)',
     email: 'studio.flow01@kantor-ai.id',
+    profileDir: 'flow-01',
     dailyLimit: 8,
     usedToday: 0,
     status: 'active',
@@ -204,6 +234,7 @@ export const DEFAULT_FLOW_ACCOUNTS: GoogleFlowAccount[] = [
     id: 'flow-02',
     label: 'Flow Pool #02 (Alpha)',
     email: 'studio.flow02@kantor-ai.id',
+    profileDir: 'flow-02',
     dailyLimit: 8,
     usedToday: 0,
     status: 'active',
@@ -217,6 +248,7 @@ export const DEFAULT_FLOW_ACCOUNTS: GoogleFlowAccount[] = [
     id: 'flow-03',
     label: 'Flow Pool #03 (Beta)',
     email: 'studio.flow03@kantor-ai.id',
+    profileDir: 'flow-03',
     dailyLimit: 9,
     usedToday: 0,
     status: 'active',
@@ -230,6 +262,7 @@ export const DEFAULT_FLOW_ACCOUNTS: GoogleFlowAccount[] = [
     id: 'flow-04',
     label: 'Flow Pool #04 (Gamma)',
     email: 'studio.flow04@kantor-ai.id',
+    profileDir: 'flow-04',
     dailyLimit: 9,
     usedToday: 0,
     status: 'active',
@@ -243,6 +276,7 @@ export const DEFAULT_FLOW_ACCOUNTS: GoogleFlowAccount[] = [
     id: 'flow-05',
     label: 'Flow Pool #05 (Delta)',
     email: 'studio.flow05@kantor-ai.id',
+    profileDir: 'flow-05',
     dailyLimit: 9,
     usedToday: 0,
     status: 'active',
@@ -256,6 +290,7 @@ export const DEFAULT_FLOW_ACCOUNTS: GoogleFlowAccount[] = [
     id: 'flow-06',
     label: 'Flow Pool #06 (Backup A)',
     email: 'studio.flow06@kantor-ai.id',
+    profileDir: 'flow-06',
     dailyLimit: 9,
     usedToday: 0,
     status: 'active',
@@ -269,6 +304,7 @@ export const DEFAULT_FLOW_ACCOUNTS: GoogleFlowAccount[] = [
     id: 'flow-07',
     label: 'Flow Pool #07 (Backup B)',
     email: 'studio.flow07@kantor-ai.id',
+    profileDir: 'flow-07',
     dailyLimit: 10,
     usedToday: 0,
     status: 'active',
@@ -285,6 +321,8 @@ export const DEFAULT_UPLOAD_ACCOUNTS: UploadAccount[] = [
     id: 'tt-acc-1',
     platform: 'tiktok',
     handle: '@racun.tech.harian',
+    profileDir: 'tiktok-01',
+    publishMode: 'draft',
     enabled: true,
     minDelaySec: 180,
     maxDelaySec: 420,
@@ -298,6 +336,8 @@ export const DEFAULT_UPLOAD_ACCOUNTS: UploadAccount[] = [
     id: 'tt-acc-2',
     platform: 'tiktok',
     handle: '@spill.hemat.id',
+    profileDir: 'tiktok-02',
+    publishMode: 'draft',
     enabled: true,
     minDelaySec: 210,
     maxDelaySec: 480,
@@ -342,12 +382,21 @@ export const DEFAULT_MCP_SERVERS: McpServerInfo[] = [
     command: 'npx tsx mcp-servers/shopee-tiktok-mcp.ts',
     scriptPath: 'mcp-servers/shopee-tiktok-mcp.ts',
     transport: 'stdio',
-    connected: true,
+    connected: false,
+    lastError: null,
     callsToday: 0,
     errorsToday: 0,
     avgLatencyMs: 240,
     lastCalledAt: null,
     tools: [
+      {
+        name: 'discover_real_tiktok_products',
+        description: 'Riset produk real langsung dari TikTok Studio/Marketplace/Viral Search & unduh foto produk.',
+      },
+      {
+        name: 'analyze_tiktok_product',
+        description: 'Analisis produk TikTok, tentukan skill Furniture vs Produk Bebas & query keranjang kuning.',
+      },
       {
         name: 'fetch_trending_affiliate_products',
         description: 'Ambil daftar produk affiliate dengan skor viral & komisi tertinggi.',
@@ -364,7 +413,8 @@ export const DEFAULT_MCP_SERVERS: McpServerInfo[] = [
     command: 'npx tsx mcp-servers/google-flow-mcp.ts',
     scriptPath: 'mcp-servers/google-flow-mcp.ts',
     transport: 'stdio',
-    connected: true,
+    connected: false,
+    lastError: null,
     callsToday: 0,
     errorsToday: 0,
     avgLatencyMs: 1850,
@@ -386,11 +436,12 @@ export const DEFAULT_MCP_SERVERS: McpServerInfo[] = [
   },
   {
     id: 'affiliate-upload-mcp',
-    name: 'Affiliate Upload & Anti-Shadowban MCP',
+    name: 'TikTok & Affiliate Upload MCP',
     command: 'npx tsx mcp-servers/affiliate-upload-mcp.ts',
     scriptPath: 'mcp-servers/affiliate-upload-mcp.ts',
     transport: 'stdio',
-    connected: true,
+    connected: false,
+    lastError: null,
     callsToday: 0,
     errorsToday: 0,
     avgLatencyMs: 620,
@@ -402,7 +453,7 @@ export const DEFAULT_MCP_SERVERS: McpServerInfo[] = [
       },
       {
         name: 'upload_affiliate_video',
-        description: 'Upload video 10 detik ke TikTok/Shopee Video dengan keranjang affiliate.',
+        description: 'Upload video MP4 ke TikTok dengan keranjang affiliate.',
       },
     ],
   },
@@ -412,7 +463,8 @@ export const DEFAULT_MCP_SERVERS: McpServerInfo[] = [
     command: 'npx tsx mcp-servers/office-manager-mcp.ts',
     scriptPath: 'mcp-servers/office-manager-mcp.ts',
     transport: 'stdio',
-    connected: true,
+    connected: false,
+    lastError: null,
     callsToday: 0,
     errorsToday: 0,
     avgLatencyMs: 95,
@@ -432,6 +484,32 @@ export const DEFAULT_MCP_SERVERS: McpServerInfo[] = [
 
 export const DEFAULT_PRODUCT_CATALOG: ProductSeed[] = [
   {
+    id: 'prod-furn-01',
+    productName: 'Rak Susun Minimalis 4 Tingkat Besi Anti Karat',
+    category: 'Furniture & Perlengkapan Rumah',
+    sourcePlatform: 'tiktok',
+    priceIdr: 145000,
+    commissionPercent: 18,
+    trendScore: 98,
+    skillType: 'furniture',
+    dimensionsCm: '60 x 35 x 125 cm',
+    tiktokProductQuery: 'Rak Susun 4 Tingkat',
+    sellingPoints: ['Besi baja tebal tahan beban 40kg', 'Cat powder coating anti karat', 'Roda putar halus hemat tempat'],
+  },
+  {
+    id: 'prod-furn-02',
+    productName: 'Meja Belajar Lipat Kayu Minimalis Serbaguna',
+    category: 'Furniture & Perlengkapan Rumah',
+    sourcePlatform: 'tiktok',
+    priceIdr: 115000,
+    commissionPercent: 16,
+    trendScore: 97,
+    skillType: 'furniture',
+    dimensionsCm: '80 x 40 x 72 cm',
+    tiktokProductQuery: 'Meja Lipat Kayu Minimalis',
+    sellingPoints: ['Rangka besi kokoh anti goyang', 'Papan MDF tebal laminasi anti air', 'Lipat ringkas simpan di sudut'],
+  },
+  {
     id: 'prod-01',
     productName: 'Juicer Portable USB-C 6 Bilah Stainless',
     category: 'Dapur & Rumah',
@@ -439,6 +517,8 @@ export const DEFAULT_PRODUCT_CATALOG: ProductSeed[] = [
     priceIdr: 89000,
     commissionPercent: 15,
     trendScore: 96,
+    skillType: 'bebas',
+    tiktokProductQuery: 'Juicer Portable USB',
     sellingPoints: ['Baterai tahan 15x blend', 'Anti bocor seal silikon', 'Cuci otomatis 5 detik'],
   },
   {
@@ -741,12 +821,28 @@ export const DEFAULT_CONFIG: OfficeConfig = {
   revisionLoopProbability: 0.15,
   simSpeed: 20,
   executionMode: 'simulation',
+  platformMode: 'tiktok_only',
+  videoEngine: 'simulation',
+  tiktokUploadEngine: 'simulation',
+  veoModel: 'veo-3.1-fast-generate-001',
+  tiktokPublishMode: 'draft',
+  tiktokPrivacyLevel: 'SELF_ONLY',
+  tiktokAccessToken: process.env.TIKTOK_ACCESS_TOKEN || '',
+  sharedBrowserProfile: true,
+  realTimeUploadDelay: true,
+  fastUploadMode: true,
+  defaultModelImagePath: DEFAULT_MODEL_FILE,
+  defaultModelImageUrl: DEFAULT_MODEL_PUBLIC_URL,
+  defaultModelDescription: DEFAULT_MODEL_VISUAL_DESC,
+  preferredSkillType: 'auto',
+  autoResearchTikTok: true,
+  uiExperienceMode: 'simple',
   orchestratorFramework: 'built_in',
   autoResetMemoryPerCycle: true,
   antiShadowbanEnabled: true,
   idrPerUsd: 16000,
-  geminiApiKey: '',
-  anthropicApiKey: '',
+  geminiApiKey: process.env.GEMINI_API_KEY || '',
+  anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
 };
 
 export function createInitialMetrics(): OfficeDailyMetrics {
@@ -802,11 +898,11 @@ export function createDefaultOfficeState(): OfficeRuntimeState {
         severity: 'info',
         floor: 'tiktok',
         speakerId: 'reminder-floor1',
-        speakerName: 'Pengingat Lantai 1 (TikTok)',
-        title: 'Tim TikTok (4 Orang) Siap Produksi',
-        message: 'Saya sudah keliling meja Analisis hingga Manajer di Lantai 1. Anti-shadowban random delay aktif. Mau mulai 1 tiket video sekarang?',
+        speakerName: 'Asisten Lantai 1 (TikTok)',
+        title: 'Siap Riset Produk & Upload Otomatis',
+        message: 'Tim TikTok siap riset produk asli dari TikTok yang berpotensi laku, bikin video dengan Foto Model, lalu upload + Keranjang Kuning.',
         suggestedAction: {
-          label: 'Jalankan 1 Tiket',
+          label: 'Jalankan 1 Video',
           endpoint: '/api/batch/single',
         },
         timestamp: new Date().toISOString(),
@@ -814,14 +910,14 @@ export function createDefaultOfficeState(): OfficeRuntimeState {
       },
       {
         id: 'rem-boot-2',
-        severity: 'warn',
+        severity: 'info',
         floor: 'shopee',
         speakerId: 'reminder-floor2',
-        speakerName: 'Pengingat Lantai 2 (Shopee)',
-        title: 'Cek Pool Google Flow & Memory Guard',
-        message: 'Lantai 2 Shopee siap dengan 4 pekerja. Pastikan kredit 7 akun Google Flow mencukupi untuk faktor retry 1.5x-2x.',
+        speakerName: 'Asisten Lantai 2',
+        title: 'Stok Akun Pembuat Video Siap',
+        message: 'Akun Google Flow siap bergantian otomatis kalau poin/kredit salah satu akun habis.',
         suggestedAction: {
-          label: 'Isi Ulang Pool',
+          label: 'Isi Ulang Kuota',
           endpoint: '/api/flow-accounts/recharge',
         },
         timestamp: new Date().toISOString(),

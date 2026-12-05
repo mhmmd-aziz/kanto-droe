@@ -1,16 +1,48 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { OfficeRuntimeState } from '../../shared/types';
 import { apiRequest } from '../lib/api';
-import { BatteryCharging, Plus, Power, RefreshCw, Trash2 } from 'lucide-react';
+import { BatteryCharging, KeyRound, LogIn, Plus, Power, RefreshCw, Trash2 } from 'lucide-react';
 
 interface McpPoolTabProps {
   state: OfficeRuntimeState;
+}
+
+interface ReadinessProfiles {
+  flowProfiles: Array<{ id: string; hasSession: boolean; hasApiKey: boolean }>;
+  tiktokProfiles: Array<{ id: string; hasSession: boolean; hasToken: boolean }>;
 }
 
 export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
   const [newLabel, setNewLabel] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newLimit, setNewLimit] = useState(8);
+  const [newApiKey, setNewApiKey] = useState('');
+  const [profiles, setProfiles] = useState<ReadinessProfiles | null>(null);
+  const [browserMsg, setBrowserMsg] = useState<string | null>(null);
+
+  const loadProfiles = () => {
+    void apiRequest<ReadinessProfiles>('/api/readiness').then(setProfiles).catch(() => {});
+  };
+
+  useEffect(() => {
+    loadProfiles();
+  }, [state.flowAccounts.length, state.uploadAccounts.length]);
+
+  const handleOpenBrowserLogin = async (kind: 'flow' | 'tiktok', accountId: string, label: string) => {
+    setBrowserMsg(null);
+    try {
+      const res = await apiRequest<{ browserName: string; url: string }>('/api/browser/login', {
+        method: 'POST',
+        body: JSON.stringify({ kind, accountId }),
+      });
+      setBrowserMsg(
+        `Jendela ${res.browserName} terbuka untuk login ${label} (${res.url}). Silakan login manual lalu tutup jendela Chrome setelah selesai.`
+      );
+      setTimeout(loadProfiles, 4000);
+    } catch (err) {
+      setBrowserMsg(err instanceof Error ? err.message : 'Gagal membuka Chrome');
+    }
+  };
 
   const handleAddFlowAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -21,10 +53,13 @@ export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
         label: newLabel.trim(),
         email: newEmail.trim() || undefined,
         dailyLimit: newLimit,
+        apiKey: newApiKey.trim() || undefined,
       }),
     });
     setNewLabel('');
     setNewEmail('');
+    setNewApiKey('');
+    loadProfiles();
   };
 
   const totalRemaining = state.flowAccounts.reduce(
@@ -74,7 +109,13 @@ export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
           </div>
         </div>
 
-        <div className="divide-y divide-[#e2ddd3] dark:divide-[#2d2a26] rounded-lg border border-[#e2ddd3] bg-white dark:border-[#2d2a26] dark:bg-[#191816] max-h-72 overflow-y-auto">
+        {browserMsg && (
+          <div className="rounded-md border border-[#d94e28] bg-white px-3.5 py-2.5 text-xs text-[#141413] dark:bg-[#191816] dark:text-[#f4f2ed]">
+            {browserMsg}
+          </div>
+        )}
+
+        <div className="divide-y divide-[#e2ddd3] dark:divide-[#2d2a26] rounded-lg border border-[#e2ddd3] bg-white dark:border-[#2d2a26] dark:bg-[#191816] max-h-80 overflow-y-auto">
           {state.flowAccounts.map((acc) => {
             const pct = Math.min(100, Math.round((acc.usedToday / Math.max(1, acc.dailyLimit)) * 100));
             const dotClass =
@@ -83,12 +124,13 @@ export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
                 : acc.status === 'rate_limited' || acc.status === 'cooldown'
                 ? 'bg-amber-500'
                 : 'bg-rose-600';
+            const prof = profiles?.flowProfiles.find((p) => p.id === acc.id);
 
             return (
               <div key={acc.id} className="p-3.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className={`h-2 w-2 rounded-full ${dotClass}`} />
                       <span className="font-semibold text-[#141413] dark:text-[#f4f2ed] truncate">
                         {acc.label}
@@ -96,6 +138,20 @@ export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
                       <span className="font-mono text-[#57544e] dark:text-[#a39e94]">
                         {acc.status}
                       </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-mono ${
+                          prof?.hasSession
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-[#efece5] text-[#57544e] dark:bg-[#22201d] dark:text-[#a39e94]'
+                        }`}
+                      >
+                        {prof?.hasSession ? 'Chrome Flow Siap' : 'Belum Login Chrome'}
+                      </span>
+                      {(prof?.hasApiKey || Boolean(acc.apiKey)) && (
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-mono text-emerald-700 dark:text-emerald-300">
+                          Key Khusus Ada
+                        </span>
+                      )}
                     </div>
                     <div className="mt-0.5 text-xs font-mono text-[#57544e] dark:text-[#a39e94] truncate">
                       {acc.email} · {acc.rotationsToday}x rotasi
@@ -104,7 +160,34 @@ export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="text-xs font-mono tabular-nums text-[#141413] dark:text-[#f4f2ed] mr-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenBrowserLogin('flow', acc.id, acc.label)}
+                      className="inline-flex min-h-[30px] items-center gap-1 rounded border border-[#e2ddd3] bg-[#f6f4ef] px-2 py-1 text-[11px] font-medium text-[#141413] hover:bg-[#efece5] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed]"
+                    >
+                      <LogIn className="h-3 w-3" aria-hidden="true" />
+                      Login Flow
+                    </button>
+                    <button
+                      type="button"
+                      title="Set Gemini/Veo API Key khusus untuk pool ini"
+                      onClick={() => {
+                        const key = window.prompt(
+                          `Masukkan Gemini / Veo API Key khusus untuk ${acc.label} (kosongkan untuk pakai Key utama):`
+                        );
+                        if (key !== null) {
+                          void apiRequest(`/api/flow-accounts/${acc.id}`, {
+                            method: 'PATCH',
+                            body: JSON.stringify({ apiKey: key.trim() }),
+                          }).then(loadProfiles);
+                        }
+                      }}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded border border-[#e2ddd3] text-[#57544e] hover:text-[#141413] dark:border-[#2d2a26] dark:text-[#a39e94] dark:hover:text-[#f4f2ed]"
+                      aria-label={`Atur API Key ${acc.label}`}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <span className="text-xs font-mono tabular-nums text-[#141413] dark:text-[#f4f2ed] mx-1">
                       {acc.usedToday}/{acc.dailyLimit}
                     </span>
                     <button
@@ -150,7 +233,7 @@ export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
 
         <form
           onSubmit={(e) => void handleAddFlowAccount(e)}
-          className="grid grid-cols-1 sm:grid-cols-4 gap-2"
+          className="grid grid-cols-1 sm:grid-cols-5 gap-2"
         >
           <div>
             <label htmlFor="new-flow-label" className="sr-only">
@@ -176,6 +259,19 @@ export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
               value={newEmail}
               onChange={(e) => setNewEmail(e.target.value)}
               className="w-full min-h-[38px] rounded-md border border-[#e2ddd3] bg-white px-2.5 py-1.5 text-xs text-[#141413] dark:border-[#2d2a26] dark:bg-[#191816] dark:text-[#f4f2ed]"
+            />
+          </div>
+          <div>
+            <label htmlFor="new-flow-apikey" className="sr-only">
+              API Key Gemini khusus opsional
+            </label>
+            <input
+              id="new-flow-apikey"
+              type="password"
+              placeholder="AIza... (opsional)"
+              value={newApiKey}
+              onChange={(e) => setNewApiKey(e.target.value)}
+              className="w-full min-h-[38px] rounded-md border border-[#e2ddd3] bg-white px-2.5 py-1.5 text-xs font-mono text-[#141413] dark:border-[#2d2a26] dark:bg-[#191816] dark:text-[#f4f2ed]"
             />
           </div>
           <div>
@@ -231,80 +327,134 @@ export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {state.uploadAccounts.map((acc) => (
-            <div
-              key={acc.id}
-              className="rounded-lg border border-[#e2ddd3] bg-white p-3.5 space-y-2.5 dark:border-[#2d2a26] dark:bg-[#191816]"
-            >
-              <div className="flex items-center justify-between">
-                <div className="text-xs">
-                  <span className="font-mono uppercase text-[#57544e] dark:text-[#a39e94] mr-2">
-                    {acc.platform}
-                  </span>
-                  <span className="font-semibold text-[#141413] dark:text-[#f4f2ed]">
-                    {acc.handle}
+          {state.uploadAccounts.map((acc) => {
+            const ttProf = profiles?.tiktokProfiles.find((p) => p.id === acc.id);
+            const isShopeeDeferred =
+              acc.platform === 'shopee' && state.config.platformMode === 'tiktok_only';
+
+            return (
+              <div
+                key={acc.id}
+                className={`rounded-lg border border-[#e2ddd3] bg-white p-3.5 space-y-2.5 dark:border-[#2d2a26] dark:bg-[#191816] ${
+                  isShopeeDeferred ? 'opacity-65' : ''
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="text-xs flex items-center gap-1.5 flex-wrap">
+                    <span className="font-mono uppercase text-[#57544e] dark:text-[#a39e94]">
+                      {acc.platform}
+                    </span>
+                    <span className="font-semibold text-[#141413] dark:text-[#f4f2ed]">
+                      {acc.handle}
+                    </span>
+                    {isShopeeDeferred && (
+                      <span className="rounded bg-[#efece5] px-1.5 py-0.5 text-[10px] font-mono text-[#57544e] dark:bg-[#22201d] dark:text-[#a39e94]">
+                        Ditunda (TikTok Dulu)
+                      </span>
+                    )}
+                    {acc.platform === 'tiktok' && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-mono ${
+                          ttProf?.hasSession
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-[#efece5] text-[#57544e] dark:bg-[#22201d] dark:text-[#a39e94]'
+                        }`}
+                      >
+                        {ttProf?.hasSession ? 'Chrome Siap' : 'Belum Login'}
+                      </span>
+                    )}
+                  </div>
+                  <label htmlFor={`enable-up-${acc.id}`} className="sr-only">
+                    Aktifkan akun {acc.handle}
+                  </label>
+                  <input
+                    id={`enable-up-${acc.id}`}
+                    type="checkbox"
+                    checked={acc.enabled}
+                    onChange={(e) =>
+                      void apiRequest(`/api/upload-accounts/${acc.id}`, {
+                        method: 'PATCH',
+                        body: JSON.stringify({ enabled: e.target.checked }),
+                      })
+                    }
+                    className="h-4 w-4 accent-[#d94e28]"
+                  />
+                </div>
+
+                {acc.platform === 'tiktok' && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenBrowserLogin('tiktok', acc.id, acc.handle)}
+                      className="inline-flex min-h-[28px] items-center gap-1 rounded border border-[#e2ddd3] bg-[#f6f4ef] px-2 py-0.5 font-medium text-[#141413] hover:bg-[#efece5] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed]"
+                    >
+                      <LogIn className="h-3 w-3" aria-hidden="true" />
+                      Login Chrome TikTok
+                    </button>
+                    <label htmlFor={`mode-up-${acc.id}`} className="sr-only">
+                      Mode posting {acc.handle}
+                    </label>
+                    <select
+                      id={`mode-up-${acc.id}`}
+                      value={acc.publishMode || state.config.tiktokPublishMode}
+                      onChange={(e) =>
+                        void apiRequest(`/api/upload-accounts/${acc.id}`, {
+                          method: 'PATCH',
+                          body: JSON.stringify({ publishMode: e.target.value }),
+                        })
+                      }
+                      className="min-h-[28px] rounded border border-[#e2ddd3] bg-[#f6f4ef] px-1.5 py-0.5 text-[11px] text-[#141413] dark:border-[#2d2a26] dark:bg-[#111110] dark:text-[#f4f2ed]"
+                    >
+                      <option value="draft">Draft</option>
+                      <option value="publish">Post Langsung</option>
+                    </select>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2 text-xs font-mono text-[#57544e] dark:text-[#a39e94]">
+                  <label htmlFor={`min-up-${acc.id}`} className="flex items-center gap-1">
+                    Min
+                    <input
+                      id={`min-up-${acc.id}`}
+                      type="number"
+                      min={5}
+                      max={1200}
+                      value={acc.minDelaySec}
+                      onChange={(e) =>
+                        void apiRequest(`/api/upload-accounts/${acc.id}`, {
+                          method: 'PATCH',
+                          body: JSON.stringify({ minDelaySec: Number(e.target.value) }),
+                        })
+                      }
+                      className="w-14 rounded border border-[#e2ddd3] bg-[#f6f4ef] px-1.5 py-1 text-[#141413] dark:border-[#2d2a26] dark:bg-[#111110] dark:text-[#f4f2ed]"
+                    />
+                    s
+                  </label>
+                  <label htmlFor={`max-up-${acc.id}`} className="flex items-center gap-1">
+                    Max
+                    <input
+                      id={`max-up-${acc.id}`}
+                      type="number"
+                      min={10}
+                      max={3600}
+                      value={acc.maxDelaySec}
+                      onChange={(e) =>
+                        void apiRequest(`/api/upload-accounts/${acc.id}`, {
+                          method: 'PATCH',
+                          body: JSON.stringify({ maxDelaySec: Number(e.target.value) }),
+                        })
+                      }
+                      className="w-14 rounded border border-[#e2ddd3] bg-[#f6f4ef] px-1.5 py-1 text-[#141413] dark:border-[#2d2a26] dark:bg-[#111110] dark:text-[#f4f2ed]"
+                    />
+                    s
+                  </label>
+                  <span className="tabular-nums text-[#141413] dark:text-[#f4f2ed]">
+                    {acc.uploadedToday} post
                   </span>
                 </div>
-                <label htmlFor={`enable-up-${acc.id}`} className="sr-only">
-                  Aktifkan akun {acc.handle}
-                </label>
-                <input
-                  id={`enable-up-${acc.id}`}
-                  type="checkbox"
-                  checked={acc.enabled}
-                  onChange={(e) =>
-                    void apiRequest(`/api/upload-accounts/${acc.id}`, {
-                      method: 'PATCH',
-                      body: JSON.stringify({ enabled: e.target.checked }),
-                    })
-                  }
-                  className="h-4 w-4 accent-[#d94e28]"
-                />
               </div>
-
-              <div className="flex items-center justify-between gap-2 text-xs font-mono text-[#57544e] dark:text-[#a39e94]">
-                <label htmlFor={`min-up-${acc.id}`} className="flex items-center gap-1">
-                  Min
-                  <input
-                    id={`min-up-${acc.id}`}
-                    type="number"
-                    min={10}
-                    max={1200}
-                    value={acc.minDelaySec}
-                    onChange={(e) =>
-                      void apiRequest(`/api/upload-accounts/${acc.id}`, {
-                        method: 'PATCH',
-                        body: JSON.stringify({ minDelaySec: Number(e.target.value) }),
-                      })
-                    }
-                    className="w-14 rounded border border-[#e2ddd3] bg-[#f6f4ef] px-1.5 py-1 text-[#141413] dark:border-[#2d2a26] dark:bg-[#111110] dark:text-[#f4f2ed]"
-                  />
-                  s
-                </label>
-                <label htmlFor={`max-up-${acc.id}`} className="flex items-center gap-1">
-                  Max
-                  <input
-                    id={`max-up-${acc.id}`}
-                    type="number"
-                    min={30}
-                    max={3600}
-                    value={acc.maxDelaySec}
-                    onChange={(e) =>
-                      void apiRequest(`/api/upload-accounts/${acc.id}`, {
-                        method: 'PATCH',
-                        body: JSON.stringify({ maxDelaySec: Number(e.target.value) }),
-                      })
-                    }
-                    className="w-14 rounded border border-[#e2ddd3] bg-[#f6f4ef] px-1.5 py-1 text-[#141413] dark:border-[#2d2a26] dark:bg-[#111110] dark:text-[#f4f2ed]"
-                  />
-                  s
-                </label>
-                <span className="tabular-nums text-[#141413] dark:text-[#f4f2ed]">
-                  {acc.uploadedToday} post
-                </span>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 

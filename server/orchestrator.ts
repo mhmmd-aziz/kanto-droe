@@ -12,10 +12,16 @@ import type {
   VideoJobLog,
   WorkerNodeId,
 } from '../shared/types';
-import { calculateTokenCostUsd } from '../shared/models';
+import { calculateTokenCostUsd, MODEL_SPECS } from '../shared/models';
 import { officeStore } from './store';
 import { callLiveLlmIfConfigured } from './liveLlm';
 import { createInitialMetrics } from './defaults';
+import { buildFlowVisualPrompt, generateRealVideo, VideoGenerationError } from './providers/videoGenerator';
+import { uploadRealToTikTok, TiktokUploadError } from './providers/tiktokUploader';
+import { researchRealTikTokProducts, TiktokResearchError } from './providers/tiktokResearcher';
+import { closeProfileBrowser, resolveFlowProfileId, resolveTiktokProfileId } from './providers/browserSession';
+import { mcpClientManager } from './mcpClientManager';
+import { buildSkillDesignPackage, detectSkillForProduct } from './skillDesigner';
 
 function randInt(min: number, max: number): number {
   return Math.floor(Math.random() * (max - min + 1)) + min;
@@ -29,6 +35,139 @@ class OfficeOrchestrator {
   private wss: WebSocketServer | null = null;
   private loopRunning = false;
   private stopRequested = false;
+  private priorityProductQueue: string[] = [];
+
+  public enqueuePriorityProduct(productId: string) {
+    if (productId && !this.priorityProductQueue.includes(productId)) {
+      this.priorityProductQueue.unshift(productId);
+    }
+  }
+
+  public async runRealTikTokResearch(niche?: string): Promise<{
+    ok: boolean;
+    sourceSummary: string;
+    products: ProductSeed[];
+    errorCode?: string;
+    errorMessage?: string;
+  }> {
+    const state = officeStore.getState();
+    const acc =
+      state.uploadAccounts.find((a) => a.enabled && a.platform === 'tiktok') ??
+      state.uploadAccounts[0];
+    if (!acc) {
+      return {
+        ok: false,
+        sourceSummary: '',
+        products: [],
+        errorCode: 'no_account',
+        errorMessage: 'Belum ada akun TikTok aktif untuk melakukan riset.',
+      };
+    }
+
+    const profileId = resolveTiktokProfileId(acc, state.config);
+    await closeProfileBrowser(profileId).catch(() => {});
+    officeStore.persistNow();
+
+    this.setAgentStatus('analisis', 'mcp_call', 'Riset langsung produk laris TikTok di Chrome...');
+    this.emitEvent({
+      type: 'packet_transfer',
+      floor: 'tiktok',
+      fromNode: 'mcp_rack',
+      toNode: 'analisis',
+      fromWorkerId: 'mcp_rack',
+      toWorkerId: 'tiktok-analisis',
+      color: '#06b6d4',
+      label: 'Agen Analisis membuka TikTok untuk riset produk potensial...',
+    });
+
+    try {
+      const startTs = Date.now();
+      let result: { ok: boolean; sourceSummary: string; products: ProductSeed[] } | null = null;
+
+      const trendSrv = state.mcpServers.find((s) => s.id === 'shopee-tiktok-mcp');
+      const hasDiscoverTool = trendSrv?.tools.some((t) => t.name === 'discover_real_tiktok_products');
+
+      if (mcpClientManager.isConnected('shopee-tiktok-mcp') && hasDiscoverTool) {
+        const mcpRes = await mcpClientManager.callTool<{
+          ok?: boolean;
+          sourceSummary?: string;
+          products?: ProductSeed[];
+          error?: string;
+          message?: string;
+        }>(
+          'shopee-tiktok-mcp',
+          'discover_real_tiktok_products',
+          { niche, limit: 6, skipNotify: true },
+          150_000
+        );
+        this.bumpMcpMetric('shopee-tiktok-mcp', Date.now() - startTs, mcpRes.isError);
+        if (mcpRes.isError || !mcpRes.data?.products?.length) {
+          return {
+            ok: false,
+            sourceSummary: '',
+            products: [],
+            errorCode: mcpRes.data?.error || 'research_failed',
+            errorMessage: mcpRes.data?.message || mcpRes.rawText || 'Gagal riset produk dari TikTok.',
+          };
+        }
+        result = {
+          ok: true,
+          sourceSummary: mcpRes.data.sourceSummary || 'TikTok Live',
+          products: mcpRes.data.products,
+        };
+      } else {
+        const existingNames = state.jobs
+          .filter((j) => j.status === 'completed')
+          .map((j) => j.productName);
+        result = await researchRealTikTokProducts({
+          account: acc,
+          config: state.config,
+          niche,
+          existingProductNames: existingNames,
+          limit: 6,
+        });
+        this.bumpMcpMetric('shopee-tiktok-mcp', Date.now() - startTs);
+      }
+
+      if (result && result.products.length > 0) {
+        const freshNames = new Set(result.products.map((p) => p.productName.toLowerCase()));
+        const keptReal = state.productCatalog.filter(
+          (p) => p.researchSource !== 'sample' && !freshNames.has(p.productName.toLowerCase())
+        );
+        const samples = state.productCatalog.filter((p) => p.researchSource === 'sample');
+        state.productCatalog = [...result.products, ...keptReal, ...samples].slice(0, 60);
+        state.config.lastResearchedAt = new Date().toISOString();
+        state.config.lastResearchSummary = `${result.products.length} produk asli dari ${result.sourceSummary}`;
+        officeStore.persistNow();
+        this.emitEvent({
+          type: 'packet_transfer',
+          floor: 'tiktok',
+          fromNode: 'analisis',
+          toNode: 'editor',
+          fromWorkerId: 'tiktok-analisis',
+          toWorkerId: 'tiktok-editor',
+          color: '#10b981',
+          label: `Riset TikTok Selesai: ${result.products.length} produk berpotensi laku`,
+          detail: result.sourceSummary,
+        });
+        this.broadcastState();
+      }
+
+      this.setAgentStatus('analisis', 'idle', 'Riset TikTok selesai');
+      return result ?? { ok: false, sourceSummary: '', products: [] };
+    } catch (err) {
+      await closeProfileBrowser(profileId).catch(() => {});
+      this.setAgentStatus('analisis', 'idle', 'Riset TikTok butuh perhatian');
+      const rErr = err instanceof TiktokResearchError ? err : null;
+      return {
+        ok: false,
+        sourceSummary: '',
+        products: [],
+        errorCode: rErr?.code ?? 'research_failed',
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
 
   public attachWebSocketServer(wss: WebSocketServer) {
     this.wss = wss;
@@ -291,6 +430,7 @@ class OfficeOrchestrator {
   private async runLoop() {
     if (this.loopRunning) return;
     this.loopRunning = true;
+    let batchIndex = 0;
 
     try {
       while (!this.stopRequested) {
@@ -298,7 +438,8 @@ class OfficeOrchestrator {
         if (state.activeBatchRemaining <= 0) break;
 
         state.activeBatchRemaining -= 1;
-        await this.executeSingleVideoCycle();
+        await this.executeSingleVideoCycle(batchIndex === 0);
+        batchIndex += 1;
 
         if (this.stopRequested) break;
         await this.delay(1400);
@@ -317,11 +458,102 @@ class OfficeOrchestrator {
   }
 
   private pickProduct(cycleNum: number): ProductSeed {
-    const catalog = officeStore.getState().productCatalog;
+    const state = officeStore.getState();
+    while (this.priorityProductQueue.length > 0) {
+      const nextId = this.priorityProductQueue.shift()!;
+      const match = state.productCatalog.find((p) => p.id === nextId);
+      if (match) return match;
+    }
+
+    const doneNames = new Set(state.jobs.filter((j) => j.status === 'completed').map((j) => j.productName.toLowerCase()));
+    const realItems = state.productCatalog.filter((p) => p.researchSource && p.researchSource !== 'sample');
+    const unusedReal = realItems.filter((p) => !doneNames.has(p.productName.toLowerCase()));
+    if (unusedReal.length > 0) {
+      return unusedReal.sort(
+        (a, b) => ((b.tiktokProductId ? 1000 : 0) + b.trendScore) - ((a.tiktokProductId ? 1000 : 0) + a.trendScore)
+      )[0];
+    }
+    if (realItems.length > 0) {
+      return realItems[(cycleNum - 1) % realItems.length];
+    }
+
+    const pool =
+      state.config.platformMode === 'tiktok_only'
+        ? state.productCatalog.filter((p) => p.sourcePlatform === 'tiktok')
+        : state.config.platformMode === 'shopee_only'
+        ? state.productCatalog.filter((p) => p.sourcePlatform === 'shopee')
+        : state.productCatalog;
+
+    const catalog = pool.length > 0 ? pool : state.productCatalog;
     return catalog[(cycleNum - 1) % catalog.length];
   }
 
-  private findOrRotateFlowAccount(job: VideoJob): { account: GoogleFlowAccount | null; rotated: boolean } {
+  private pickTargetPlatform(state: OfficeRuntimeState, cycleNum: number): FloorId {
+    if (state.config.platformMode === 'shopee_only') return 'shopee';
+    if (state.config.tiktokUploadEngine !== 'simulation') return 'tiktok';
+    if (state.config.platformMode === 'both') return cycleNum % 2 === 0 ? 'shopee' : 'tiktok';
+    return 'tiktok';
+  }
+
+  private async waitInterruptibleSeconds(
+    seconds: number,
+    onTick?: (remainingSec: number) => void
+  ): Promise<boolean> {
+    const endAt = Date.now() + Math.max(0, seconds) * 1000;
+    while (Date.now() < endAt) {
+      if (this.stopRequested) return false;
+      const rem = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
+      if (onTick) onTick(rem);
+      await new Promise((r) => setTimeout(r, 1000));
+      while (officeStore.getState().isPaused && !this.stopRequested) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    return !this.stopRequested;
+  }
+
+  private failJobAndPauseBatch(
+    job: VideoJob,
+    agent: AgentId,
+    floor: FloorId,
+    errorMessage: string,
+    reminderTitle: string
+  ) {
+    const state = officeStore.getState();
+    job.status = 'failed';
+    job.currentAgent = null;
+    job.errorMessage = errorMessage;
+    state.metrics.videosFailed += 1;
+    state.activeBatchRemaining = 0;
+    state.isRunningBatch = false;
+    this.setAgentStatus(agent, 'error', reminderTitle);
+    this.appendJobLog(job, agent, 'error', errorMessage);
+    this.emitEvent({
+      type: 'flow_retry',
+      floor,
+      fromNode: agent,
+      toNode: 'manajer',
+      color: '#ef4444',
+      label: reminderTitle,
+      detail: errorMessage,
+      jobId: job.id,
+    });
+    this.pushReminder({
+      severity: 'action',
+      floor,
+      speakerId: floor === 'tiktok' ? 'reminder-floor1' : 'reminder-floor2',
+      speakerName: floor === 'tiktok' ? 'Pengingat Lantai 1 (TikTok)' : 'Pengingat Lantai 2 (Shopee)',
+      title: reminderTitle,
+      message: errorMessage,
+    });
+    officeStore.persistNow();
+    this.broadcastState();
+  }
+
+  private findOrRotateFlowAccount(
+    job: VideoJob,
+    skipRandomSim = false
+  ): { account: GoogleFlowAccount | null; rotated: boolean } {
     const state = officeStore.getState();
     let rotated = false;
 
@@ -344,9 +576,9 @@ class OfficeOrchestrator {
       }
     }
 
-    // Occasional simulated rate_limit_exceeded on heavy load
+    // Occasional simulated rate_limit_exceeded only during simulation mode
     const activePool = state.flowAccounts.filter((a) => a.status === 'active' && a.usedToday < a.dailyLimit);
-    if (activePool.length > 1 && Math.random() < 0.14) {
+    if (!skipRandomSim && activePool.length > 1 && Math.random() < 0.14) {
       const throttled = activePool[0];
       throttled.status = 'rate_limited';
       throttled.lastError = 'rate_limit_exceeded';
@@ -428,21 +660,109 @@ class OfficeOrchestrator {
     }));
   }
 
-  public async executeSingleVideoCycle() {
+  public async executeSingleVideoCycle(isFirstInBatch = true) {
     const state = officeStore.getState();
     const cycleNumber = state.metrics.videosCompleted + state.metrics.videosFailed + 1;
-    const product = this.pickProduct(cycleNumber);
+    const useRealVideo = state.config.videoEngine !== 'simulation';
+    const useRealUpload = state.config.tiktokUploadEngine !== 'simulation';
+    const useLiveLlm = state.config.executionMode === 'live_api' || useRealVideo || useRealUpload;
 
+    // Auto-Research Real TikTok Showcase Winning Products before starting when no manual product was queued
+    const hasManualQueued = this.priorityProductQueue.length > 0;
+    const doneNames = new Set(state.jobs.filter((j) => j.status === 'completed').map((j) => j.productName.toLowerCase()));
+    const hasUnusedRealProduct = state.productCatalog.some(
+      (p) =>
+        p.researchSource &&
+        p.researchSource !== 'sample' &&
+        (!useRealUpload || Boolean(p.tiktokProductId)) &&
+        !doneNames.has(p.productName.toLowerCase())
+    );
+
+    if (
+      !hasManualQueued &&
+      !hasUnusedRealProduct &&
+      state.config.autoResearchTikTok !== false &&
+      (useRealVideo || useRealUpload)
+    ) {
+      const researchRes = await this.runRealTikTokResearch();
+      if (!researchRes.ok) {
+        this.pushReminder({
+          severity: 'action',
+          floor: 'tiktok',
+          speakerId: 'reminder-floor1',
+          speakerName: 'Asisten Lantai 1 (TikTok)',
+          title:
+            researchRes.errorCode === 'needs_human_auth' || researchRes.errorCode === 'captcha_detected'
+              ? 'TikTok Perlu Login / Verifikasi'
+              : 'Riset TikTok Belum Mendapat Produk',
+          message:
+            researchRes.errorMessage ||
+            'Silakan login TikTok di Chrome terlebih dahulu atau tempel link produk TikTok langsung.',
+        });
+        this.stopRequested = true;
+        state.activeBatchRemaining = 0;
+        state.isRunningBatch = false;
+        this.emitEvent({
+          type: 'flow_retry',
+          floor: 'tiktok',
+          fromNode: 'analisis',
+          toNode: 'manajer',
+          color: '#f59e0b',
+          label: researchRes.errorMessage || 'Riset produk real TikTok belum menemukan hasil.',
+        });
+        officeStore.persistNow();
+        this.broadcastState();
+        return;
+      }
+    }
+
+    const product = this.pickProduct(cycleNumber);
+    const targetPlatform = this.pickTargetPlatform(state, cycleNumber);
+
+    // If manual product lacks a locked Showcase ID, check if it matches any synced TikTok Showcase item in catalog
+    let matchedShowcaseId = product.tiktokProductId;
+    let matchedShowcaseTitle = product.tiktokShowcaseTitle;
+    if (!matchedShowcaseId && product.productName) {
+      const words = product.productName
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3);
+      const urlIdMatch = product.productUrl?.match(/(\d{15,22})/)?.[1];
+      const match = state.productCatalog.find((cand) => {
+        if (!cand.tiktokProductId) return false;
+        if (urlIdMatch && cand.tiktokProductId === urlIdMatch) return true;
+        const hay = `${cand.productName} ${cand.tiktokShowcaseTitle || ''}`.toLowerCase();
+        return words.length >= 2 && words.filter((w) => hay.includes(w)).length >= 2;
+      });
+      if (match) {
+        matchedShowcaseId = match.tiktokProductId;
+        matchedShowcaseTitle = match.tiktokShowcaseTitle;
+      }
+    }
+
+    const activeModelPath = product.modelImagePath || state.config.defaultModelImagePath || '';
+    const activeModelUrl = product.modelImageUrl || state.config.defaultModelImageUrl || '';
     const job: VideoJob = {
       id: uid('vid'),
       cycleNumber,
       productName: product.productName,
       category: product.category,
       sourcePlatform: product.sourcePlatform,
-      targetPlatform: cycleNumber % 2 === 0 ? 'shopee' : 'tiktok',
+      targetPlatform,
       priceIdr: product.priceIdr,
       commissionPercent: product.commissionPercent,
       trendScore: product.trendScore,
+      skillUsed: detectSkillForProduct(product, state.config.preferredSkillType ?? 'auto'),
+      dimensionsCm: product.dimensionsCm,
+      productUrl: product.productUrl,
+      tiktokProductId: matchedShowcaseId,
+      tiktokShowcaseTitle: matchedShowcaseTitle,
+      tiktokProductQuery: product.tiktokProductQuery || product.productName,
+      productImagePath: product.productImagePath,
+      productImageUrl: product.productImageUrl,
+      modelImagePath: activeModelPath || undefined,
+      modelImageUrl: activeModelUrl || undefined,
       status: 'analyzing',
       currentAgent: 'analisis',
       generationAttempts: 0,
@@ -451,6 +771,11 @@ class OfficeOrchestrator {
       uploadAccountUsed: null,
       uploadDelaySec: 0,
       durationSec: state.config.videoDurationSec,
+      videoUrl: null,
+      videoFilePath: null,
+      videoProviderUsed: null,
+      uploadPublishId: null,
+      uploadRemoteStatus: null,
       tokens: { analisis: 0, editor: 0, upload: 0, manajer: 0, total: 0 },
       costUsd: 0,
       storyboard: [],
@@ -473,9 +798,9 @@ class OfficeOrchestrator {
     const floorLabel = job.targetPlatform === 'tiktok' ? 'Lt.1 TikTok' : 'Lt.2 Shopee';
 
     // =========================================================================
-    // STAGE 1: AGEN ANALISIS (Shopee / TikTok MCP) ~3,000 - 5,000 tokens
+    // STAGE 1: AGEN ANALISIS (TikTok Product Analysis via MCP) ~3,000 - 5,000 tokens
     // =========================================================================
-    this.setAgentStatus('analisis', 'mcp_call', `[${floorLabel}] Ambil tren: ${product.productName}`, 1200);
+    this.setAgentStatus('analisis', 'mcp_call', `[${floorLabel}] Analisis TikTok: ${product.productName}`, 1200);
     this.emitEvent({
       type: 'packet_transfer',
       floor: job.targetPlatform,
@@ -484,27 +809,84 @@ class OfficeOrchestrator {
       fromWorkerId: 'mcp_rack',
       toWorkerId: wId('analisis'),
       color: '#0d9488',
-      label: `[${floorLabel}] MCP -> Analisis: ${product.productName}`,
+      label: `[${floorLabel}] MCP Analisis TikTok -> ${product.productName}`,
       jobId: job.id,
     });
-    this.bumpMcpMetric('shopee-tiktok-mcp', randInt(190, 320));
-    await this.delay(1900);
+
+    const analStart = Date.now();
+    const trendSrv = state.mcpServers.find((s) => s.id === 'shopee-tiktok-mcp');
+    const hasAnalyzeTool = trendSrv?.tools.some((t) => t.name === 'analyze_tiktok_product');
+    if (mcpClientManager.isConnected('shopee-tiktok-mcp') && hasAnalyzeTool) {
+      try {
+        const analRes = await mcpClientManager.callTool<{
+          ok?: boolean;
+          analyzedSource?: string;
+          productName?: string;
+          category?: string;
+          priceIdr?: number;
+          dimensionsCm?: string;
+          sellingPoints?: string[];
+          recommendedSkill?: VideoJob['skillUsed'];
+          tiktokProductQuery?: string;
+          downloadedProductImagePath?: string;
+          downloadedProductImageUrl?: string;
+          hookAngle?: string;
+        }>('shopee-tiktok-mcp', 'analyze_tiktok_product', {
+          productId: product.id,
+          productName: product.productName,
+          category: product.category,
+          productUrl: product.productUrl,
+          dimensionsCm: product.dimensionsCm,
+          priceIdr: product.priceIdr,
+          sellingPoints: product.sellingPoints,
+          skillType: product.skillType ?? state.config.preferredSkillType ?? 'auto',
+          hasProductImage: Boolean(product.productImagePath),
+        });
+        this.bumpMcpMetric('shopee-tiktok-mcp', Date.now() - analStart);
+        if (!analRes.isError && analRes.data?.ok) {
+          if (analRes.data.productName) job.productName = analRes.data.productName;
+          if (analRes.data.category) job.category = analRes.data.category;
+          if (analRes.data.priceIdr) job.priceIdr = analRes.data.priceIdr;
+          if (analRes.data.dimensionsCm) job.dimensionsCm = analRes.data.dimensionsCm;
+          if (analRes.data.recommendedSkill) job.skillUsed = analRes.data.recommendedSkill;
+          if (analRes.data.tiktokProductQuery && !product.tiktokProductQuery) {
+            job.tiktokProductQuery = analRes.data.tiktokProductQuery;
+          }
+          if (!job.productImagePath && analRes.data.downloadedProductImagePath) {
+            job.productImagePath = analRes.data.downloadedProductImagePath;
+            job.productImageUrl = analRes.data.downloadedProductImageUrl;
+          }
+          this.appendJobLog(
+            job,
+            'analisis',
+            'info',
+            `MCP Analisis TikTok (${analRes.data.analyzedSource}) memilih skill "${job.skillUsed}" (${analRes.data.hookAngle || 'siap'}).`
+          );
+        }
+      } catch {
+        this.bumpMcpMetric('shopee-tiktok-mcp', Date.now() - analStart, true);
+      }
+    } else {
+      this.bumpMcpMetric('shopee-tiktok-mcp', randInt(190, 320));
+    }
+
+    await this.delay(1400);
     if (this.stopRequested) return;
 
     let analisisTokens = randInt(state.agents.analisis.tokenRangeMin, state.agents.analisis.tokenRangeMax);
-    if (state.config.executionMode === 'live_api') {
+    if (useLiveLlm) {
       const liveRes = await callLiveLlmIfConfigured({
         modelId: state.agents.analisis.modelId,
         systemPrompt: state.agents.analisis.systemPrompt,
-        userPrompt: `Analisis produk affiliate: ${product.productName} (Harga Rp${product.priceIdr}, Komisi ${product.commissionPercent}%, Poin: ${product.sellingPoints.join(', ')}). Berikan ringkasan hook & target audiens 3 kalimat.`,
+        userPrompt: `Analisis produk TikTok Affiliate: ${job.productName} (Harga Rp${job.priceIdr}, Skill: ${job.skillUsed}${job.dimensionsCm ? `, Ukuran: ${job.dimensionsCm}` : ''}, Poin: ${product.sellingPoints.join(', ')}). Berikan ringkasan hook & target audiens 3 kalimat.`,
         geminiApiKey: state.config.geminiApiKey,
         anthropicApiKey: state.config.anthropicApiKey,
       });
       if (liveRes?.usedLiveApi) {
-        analisisTokens = Math.max(2400, liveRes.totalTokens);
+        analisisTokens = Math.max(400, liveRes.totalTokens);
         this.appendJobLog(job, 'analisis', 'success', `Live API (${state.agents.analisis.modelId}) selesai`, liveRes.text.slice(0, 220));
       } else if (liveRes?.providerError) {
-        this.appendJobLog(job, 'analisis', 'warn', `Fallback simulasi (${liveRes.providerError})`);
+        this.appendJobLog(job, 'analisis', 'warn', `LLM API warning (${liveRes.providerError})`);
       }
     }
 
@@ -536,166 +918,368 @@ class OfficeOrchestrator {
     });
 
     // =========================================================================
-    // STAGE 2: AGEN EDITOR + SKILL + GOOGLE FLOW MCP ~6,000 - 10,000 tokens
+    // STAGE 2: AGEN EDITOR + SKILL (Furniture vs Bebas) + GOOGLE FLOW MCP
     // =========================================================================
     job.status = 'scripting';
     job.currentAgent = 'editor';
-    const skillsLoaded = state.skills.filter((s) => state.agents.editor.skillIds.includes(s.id));
+    const activeSkillId =
+      job.skillUsed === 'prompt-affliate-furniture'
+        ? 'skill-prompt-affiliate-furniture'
+        : 'skill-prompt-affiliate-bebas';
+    const matchedSkill =
+      state.skills.find((s) => s.id === activeSkillId || s.name === job.skillUsed) ?? state.skills[0];
+    const skillsLoaded = matchedSkill ? [matchedSkill] : state.skills.slice(0, 1);
     const skillTokenWeight = skillsLoaded.reduce((acc, s) => acc + s.tokenFootprint, 0);
 
     this.setAgentStatus(
       'editor',
       'working',
-      `Muat ${skillsLoaded.length} skill & racik 12-panel storyboard`,
+      `Rancang ${job.skillUsed === 'prompt-affliate-furniture' ? 'Skill Furniture' : 'Skill Bebas 10s'} + 12-Panel`,
       skillTokenWeight
     );
-    await this.delay(2200);
+    await this.delay(1500);
     if (this.stopRequested) return;
 
-    let storyboard = this.generateMock12Panels(product);
-    let editorTokens = randInt(state.agents.editor.tokenRangeMin, state.agents.editor.tokenRangeMax);
+    const effectiveProduct: ProductSeed = {
+      ...product,
+      productName: job.productName,
+      category: job.category,
+      priceIdr: job.priceIdr,
+      dimensionsCm: job.dimensionsCm,
+    };
 
-    if (state.config.executionMode === 'live_api') {
-      const skillText = skillsLoaded.map((s) => s.content).join('\n\n');
-      const liveRes = await callLiveLlmIfConfigured({
-        modelId: state.agents.editor.modelId,
-        systemPrompt: `${state.agents.editor.systemPrompt}\n\n${skillText}`,
-        userPrompt: `Buat 12 panel storyboard video 10 detik untuk ${product.productName}. Format JSON array [{"panel":1,"timeRange":"0.0s-0.8s","visualPrompt":"...","camera":"...","dialogue":"...","subtitleLine":"..."}].`,
-        geminiApiKey: state.config.geminiApiKey,
-        anthropicApiKey: state.config.anthropicApiKey,
-      });
-      if (liveRes?.usedLiveApi) {
-        editorTokens = Math.max(4800, liveRes.totalTokens);
-        try {
-          const jsonMatch = liveRes.text.match(/\[[\s\S]*\]/);
-          if (jsonMatch) {
-            const parsed = JSON.parse(jsonMatch[0]) as StoryboardPanel[];
-            if (Array.isArray(parsed) && parsed.length >= 6) {
-              storyboard = parsed.slice(0, 12);
-            }
-          }
-        } catch {
-          // Keep structured fallback storyboard while recording live token cost
-        }
-        this.appendJobLog(job, 'editor', 'success', `Live API (${state.agents.editor.modelId}) meracik 12-panel prompt`);
-      } else if (liveRes?.providerError) {
-        this.appendJobLog(job, 'editor', 'warn', `Live API fallback (${liveRes.providerError})`);
-      }
+    const designPkg = await buildSkillDesignPackage({
+      product: effectiveProduct,
+      preferredSkill: product.skillType ?? state.config.preferredSkillType ?? 'auto',
+      modelDescription:
+        state.config.defaultModelDescription ||
+        'wanita muda Indonesia usia awal 20-an berambut sebahu natural dengan atasan pastel di ruangan estetik cerah',
+      hasModelPhoto: Boolean(job.modelImagePath),
+      hasProductPhoto: Boolean(job.productImagePath),
+      modelImagePath: job.modelImagePath,
+      productImagePath: job.productImagePath,
+      skillContent: matchedSkill?.content ?? state.agents.editor.systemPrompt,
+      preferredModelId: state.agents.editor.modelId,
+      geminiApiKey: useLiveLlm ? state.config.geminiApiKey : undefined,
+      anthropicApiKey: useLiveLlm ? state.config.anthropicApiKey : undefined,
+    });
+
+    let editorTokens = randInt(state.agents.editor.tokenRangeMin, state.agents.editor.tokenRangeMax);
+    if (designPkg.usedLiveLlm && designPkg.tokensUsed > 0) {
+      editorTokens = Math.max(800, designPkg.tokensUsed);
+      this.appendJobLog(job, 'editor', 'success', `Live API (${state.agents.editor.modelId}) meracik Skill "${designPkg.skillUsed}"`);
+    } else if (designPkg.llmProviderError) {
+      this.appendJobLog(job, 'editor', 'warn', `Live API fallback (${designPkg.llmProviderError})`);
     }
 
-    job.storyboard = storyboard;
+    job.skillUsed = designPkg.skillUsed;
+    job.storyboard = designPkg.storyboard;
+    job.videoTitle = designPkg.videoTitle;
+    job.caption = designPkg.caption;
+    job.hashtags = designPkg.hashtags;
+    job.promptCanvas1 = designPkg.promptCanvas1;
+    job.captionCanvas2 = designPkg.captionCanvas2;
+
     this.appendJobLog(
       job,
       'editor',
       'info',
-      `Storyboard 12 panel & line-by-line subtitle selesai (${skillsLoaded.length} skill dimuat).`
+      `Skill "${designPkg.skillUsed}" selesai meracik 12 panel, Prompt Anti-Grid Canvas 1, & Canvas 2 (${job.hashtags.length} hashtag). Lampiran Flow: ${[
+        job.modelImagePath ? 'Foto Model Cewek' : null,
+        job.productImagePath ? 'Foto Produk' : null,
+      ]
+        .filter(Boolean)
+        .join(' + ') || 'Teks saja'}.`
     );
 
-    // Call Google Flow MCP with Account Pool Rotation + Retry on distortion
+    // Call Google Flow / Veo (Real Engine OR Simulation)
     job.status = 'generating_video';
-    this.setAgentStatus('editor', 'mcp_call', `Render Google Flow 10s (Pool Rotation)`);
+    this.setAgentStatus(
+      'editor',
+      'mcp_call',
+      useRealVideo
+        ? `Render MP4 Nyata (${state.config.videoEngine})`
+        : 'Render Google Flow 10s (Pool Rotation)'
+    );
 
-    const maxAttempts = 2;
-    let flowSuccess = false;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      job.generationAttempts = attempt;
-      const { account } = this.findOrRotateFlowAccount(job);
+    if (useRealVideo) {
+      const poolAttempts = Math.max(1, state.flowAccounts.length);
+      let rendered = false;
 
-      if (!account) {
-        job.status = 'failed';
-        job.errorMessage = 'Semua akun di pool Google Flow kehabisan kredit harian!';
-        state.metrics.videosFailed += 1;
-        this.appendJobLog(job, 'mcp', 'error', job.errorMessage);
+      for (let attempt = 1; attempt <= poolAttempts; attempt++) {
+        job.generationAttempts = attempt;
+        const { account } = this.findOrRotateFlowAccount(job, true);
+        if (!account) {
+          this.failJobAndPauseBatch(
+            job,
+            'editor',
+            job.targetPlatform,
+            'Semua akun di pool Google Flow kehabisan kredit harian atau dinonaktifkan.',
+            'Pool Google Flow Habis'
+          );
+          return;
+        }
+
         this.emitEvent({
-          type: 'flow_retry',
-          fromNode: 'flow_pool',
-          toNode: 'manajer',
-          color: '#ef4444',
-          label: 'Pool Google Flow Habis! Tambah/reset akun di Admin Panel',
+          type: 'packet_transfer',
+          floor: job.targetPlatform,
+          fromNode: 'editor',
+          toNode: 'flow_pool',
+          fromWorkerId: wId('editor'),
+          toWorkerId: 'flow_pool',
+          color: '#d94e28',
+          label: `[${floorLabel}] Render MP4 #${attempt} (${account.label})`,
           jobId: job.id,
         });
-        this.setAgentStatus('editor', 'error', 'Pool Kredit Flow Habis');
-        state.activeBatchRemaining = 0;
-        state.isRunningBatch = false;
-        officeStore.persistNow();
-        this.broadcastState();
-        return;
+
+        try {
+          const startedAt = Date.now();
+          let videoRes: {
+            publicUrl: string;
+            filePath: string;
+            providerLabel: string;
+            durationSec: number;
+            promptUsed: string;
+          };
+
+          const flowSrv = state.mcpServers.find((s) => s.id === 'google-flow-mcp');
+          const hasDefaultTool = flowSrv?.tools.some((t) => t.name === 'generate_10s_video');
+
+          if (mcpClientManager.isConnected('google-flow-mcp') && hasDefaultTool) {
+            if (state.config.videoEngine === 'google_flow_browser') {
+              const profileId = resolveFlowProfileId(account, state.config);
+              await closeProfileBrowser(profileId);
+            }
+            officeStore.persistNow();
+            const visualPrompt = buildFlowVisualPrompt(job);
+            const mcpRes = await mcpClientManager.callTool<{
+              ok?: boolean;
+              videoFilePath?: string;
+              videoUrl?: string;
+              providerLabel?: string;
+              durationSec?: number;
+              error?: string;
+              retryable?: boolean;
+              message?: string;
+            }>('google-flow-mcp', 'generate_10s_video', {
+              jobId: job.id,
+              accountId: account.id,
+              productName: job.productName,
+              storyboardPrompt: visualPrompt,
+              promptCanvas1: job.promptCanvas1 || visualPrompt,
+              modelImagePath: job.modelImagePath,
+              productImagePath: job.productImagePath,
+              dimensionsCm: job.dimensionsCm,
+              videoEngine: state.config.videoEngine,
+              veoModel: state.config.veoModel,
+              sharedBrowserProfile: state.config.sharedBrowserProfile,
+              geminiApiKey: state.config.geminiApiKey,
+              defaultModelImagePath: state.config.defaultModelImagePath,
+              skipNotify: true,
+            }, 420_000);
+            if (mcpRes.isError || !mcpRes.data?.videoFilePath || !mcpRes.data?.videoUrl) {
+              const errCode = (mcpRes.data?.error as VideoGenerationError['code']) || 'generation_failed';
+              const fallbackMsg = `Render Google Flow MCP belum menghasilkan file video MP4 (${state.config.videoEngine}). Silakan coba ulang.`;
+              const cleanMsg =
+                mcpRes.data?.message ||
+                (mcpRes.rawText && !mcpRes.rawText.trim().startsWith('{')
+                  ? mcpRes.rawText
+                  : fallbackMsg);
+              throw new VideoGenerationError(
+                errCode,
+                cleanMsg,
+                Boolean(mcpRes.data?.retryable)
+              );
+            }
+            videoRes = {
+              publicUrl: mcpRes.data.videoUrl,
+              filePath: mcpRes.data.videoFilePath,
+              providerLabel: mcpRes.data.providerLabel || `MCP Google Flow (${account.label})`,
+              durationSec: mcpRes.data.durationSec || 8,
+              promptUsed: visualPrompt,
+            };
+          } else {
+            videoRes = await generateRealVideo({
+              job,
+              account,
+              config: state.config,
+              isStopped: () => this.stopRequested,
+            });
+            this.bumpMcpMetric('google-flow-mcp', Date.now() - startedAt);
+          }
+
+          job.videoUrl = videoRes.publicUrl;
+          job.videoFilePath = videoRes.filePath;
+          job.videoProviderUsed = videoRes.providerLabel;
+          job.durationSec = videoRes.durationSec;
+          job.flowAccountUsed = account.label;
+
+          account.usedToday += 1;
+          account.lastUsedAt = new Date().toISOString();
+          account.cookieHealth = 'valid';
+          if (account.usedToday >= account.dailyLimit) {
+            account.status = 'insufficient_credits';
+            account.lastError = 'Kuota harian tercapai';
+          }
+          state.metrics.flowGenerationsTotal += 1;
+          this.appendJobLog(
+            job,
+            'mcp',
+            'success',
+            `Video MP4 asli berhasil dibuat via ${videoRes.providerLabel} (${videoRes.publicUrl}).`,
+            videoRes.promptUsed.slice(0, 180)
+          );
+          rendered = true;
+          break;
+        } catch (err) {
+          if (state.config.videoEngine === 'google_flow_browser') {
+            const pId = resolveFlowProfileId(account, state.config);
+            await closeProfileBrowser(pId).catch(() => {});
+          }
+          const msg = err instanceof Error ? err.message : String(err);
+          const videoErr = err instanceof VideoGenerationError ? err : null;
+          this.bumpMcpMetric('google-flow-mcp', 800, true);
+
+          if (videoErr?.retryableWithPoolRotation) {
+            account.status =
+              videoErr.code === 'insufficient_credits' ? 'insufficient_credits' : 'rate_limited';
+            account.lastError = msg.slice(0, 160);
+            account.rotationsToday += 1;
+            state.metrics.flowAccountRotations += 1;
+            state.metrics.flowRetriesTotal += 1;
+            this.appendJobLog(job, 'mcp', 'warn', `${account.label}: ${msg}. Auto-rotate akun berikutnya...`);
+            this.emitEvent({
+              type: 'account_rotate',
+              floor: job.targetPlatform,
+              fromNode: 'flow_pool',
+              toNode: 'editor',
+              color: '#f59e0b',
+              label: `Rotasi ${account.label} -> akun berikutnya`,
+              detail: msg,
+              jobId: job.id,
+            });
+            continue;
+          }
+
+          if (videoErr?.code === 'needs_human_auth') {
+            account.cookieHealth = 'needs_refresh';
+            account.lastError = msg.slice(0, 160);
+          }
+
+          this.failJobAndPauseBatch(
+            job,
+            'editor',
+            job.targetPlatform,
+            msg,
+            videoErr?.code === 'needs_human_auth'
+              ? 'Google Flow Butuh Login Chrome'
+              : 'Render Video MP4 Gagal'
+          );
+          return;
+        }
       }
 
-      this.emitEvent({
-        type: 'packet_transfer',
-        floor: job.targetPlatform,
-        fromNode: 'editor',
-        toNode: 'flow_pool',
-        fromWorkerId: wId('editor'),
-        toWorkerId: 'flow_pool',
-        color: '#d94e28',
-        label: `[${floorLabel}] Google Flow Render #${attempt} (${account.label})`,
-        jobId: job.id,
-      });
-
-      account.usedToday += 1;
-      account.lastUsedAt = new Date().toISOString();
-      if (account.usedToday >= account.dailyLimit) {
-        account.status = 'insufficient_credits';
-        account.lastError = 'Kuota harian tercapai (auto-rotate berikutnya)';
-      }
-      job.flowAccountUsed = account.label;
-      state.metrics.flowGenerationsTotal += 1;
-      this.bumpMcpMetric('google-flow-mcp', randInt(1500, 2300));
-      await this.delay(2400);
-      if (this.stopRequested) return;
-
-      // Simulate realistic 1.5x-2x retry due to hand/product distortion
-      const needsRetry = attempt === 1 && Math.random() < state.config.retryProbability;
-      if (needsRetry) {
-        job.status = 'retrying_flow';
-        state.metrics.flowRetriesTotal += 1;
-        this.setAgentStatus('editor', 'retrying', `QA deteksi distorsi tangan/produk -> Retry #2`);
-        this.appendJobLog(
+      if (!rendered) {
+        this.failJobAndPauseBatch(
           job,
           'editor',
-          'warn',
-          `Render #1 (${account.label}) mengalami distorsi ringan pada tangan/label. Menstabilkan prompt & retry render #2.`
+          job.targetPlatform,
+          'Seluruh akun pool gagal menghasilkan video MP4 (rate limit / kredit habis).',
+          'Semua Akun Pool Gagal'
         );
+        return;
+      }
+    } else {
+      const maxAttempts = 2;
+      let flowSuccess = false;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        job.generationAttempts = attempt;
+        const { account } = this.findOrRotateFlowAccount(job);
+
+        if (!account) {
+          this.failJobAndPauseBatch(
+            job,
+            'editor',
+            job.targetPlatform,
+            'Semua akun di pool Google Flow kehabisan kredit harian!',
+            'Pool Kredit Flow Habis'
+          );
+          return;
+        }
+
         this.emitEvent({
-          type: 'flow_retry',
+          type: 'packet_transfer',
           floor: job.targetPlatform,
-          fromNode: 'flow_pool',
-          toNode: 'editor',
-          fromWorkerId: 'flow_pool',
-          toWorkerId: wId('editor'),
-          color: '#f59e0b',
-          label: `[${floorLabel}] Distorsi terdeteksi -> Retry Google Flow`,
+          fromNode: 'editor',
+          toNode: 'flow_pool',
+          fromWorkerId: wId('editor'),
+          toWorkerId: 'flow_pool',
+          color: '#d94e28',
+          label: `[${floorLabel}] Google Flow Render #${attempt} (${account.label})`,
           jobId: job.id,
         });
 
-        // Revision loop token bump (20-30%)
-        if (Math.random() < state.config.revisionLoopProbability + 0.35) {
-          job.revisionLoops += 1;
-          state.metrics.revisionLoopsTotal += 1;
-          state.agents.editor.revisionLoopsToday += 1;
-          editorTokens = Math.round(editorTokens * 1.25);
+        account.usedToday += 1;
+        account.lastUsedAt = new Date().toISOString();
+        if (account.usedToday >= account.dailyLimit) {
+          account.status = 'insufficient_credits';
+          account.lastError = 'Kuota harian tercapai (auto-rotate berikutnya)';
         }
-        await this.delay(1400);
-      } else {
-        flowSuccess = true;
-        this.appendJobLog(
-          job,
-          'mcp',
-          'success',
-          `Google Flow render 10s berhasil via ${account.label} (Sisa kredit akun: ${Math.max(
-            0,
-            account.dailyLimit - account.usedToday
-          )}/${account.dailyLimit}).`
-        );
-        break;
-      }
-    }
+        job.flowAccountUsed = account.label;
+        state.metrics.flowGenerationsTotal += 1;
+        this.bumpMcpMetric('google-flow-mcp', randInt(1500, 2300));
+        await this.delay(2400);
+        if (this.stopRequested) return;
 
-    if (!flowSuccess) {
-      // Attempt 2 always completes unless pool exhausted earlier
-      this.appendJobLog(job, 'mcp', 'success', `Retry render #2 berhasil via ${job.flowAccountUsed}.`);
+        // Simulate realistic 1.5x-2x retry due to hand/product distortion
+        const needsRetry = attempt === 1 && Math.random() < state.config.retryProbability;
+        if (needsRetry) {
+          job.status = 'retrying_flow';
+          state.metrics.flowRetriesTotal += 1;
+          this.setAgentStatus('editor', 'retrying', `QA deteksi distorsi tangan/produk -> Retry #2`);
+          this.appendJobLog(
+            job,
+            'editor',
+            'warn',
+            `Render #1 (${account.label}) mengalami distorsi ringan pada tangan/label. Menstabilkan prompt & retry render #2.`
+          );
+          this.emitEvent({
+            type: 'flow_retry',
+            floor: job.targetPlatform,
+            fromNode: 'flow_pool',
+            toNode: 'editor',
+            fromWorkerId: 'flow_pool',
+            toWorkerId: wId('editor'),
+            color: '#f59e0b',
+            label: `[${floorLabel}] Distorsi terdeteksi -> Retry Google Flow`,
+            jobId: job.id,
+          });
+
+          if (Math.random() < state.config.revisionLoopProbability + 0.35) {
+            job.revisionLoops += 1;
+            state.metrics.revisionLoopsTotal += 1;
+            state.agents.editor.revisionLoopsToday += 1;
+            editorTokens = Math.round(editorTokens * 1.25);
+          }
+          await this.delay(1400);
+        } else {
+          flowSuccess = true;
+          this.appendJobLog(
+            job,
+            'mcp',
+            'success',
+            `Google Flow render 10s (simulasi) via ${account.label} (Sisa kredit akun: ${Math.max(
+              0,
+              account.dailyLimit - account.usedToday
+            )}/${account.dailyLimit}).`
+          );
+          break;
+        }
+      }
+
+      if (!flowSuccess) {
+        this.appendJobLog(job, 'mcp', 'success', `Retry render #2 berhasil via ${job.flowAccountUsed}.`);
+      }
     }
 
     job.tokens.editor = editorTokens;
@@ -732,13 +1316,17 @@ class OfficeOrchestrator {
       state.uploadAccounts.find((a) => a.enabled) ??
       state.uploadAccounts[0];
 
-    const jitterSec = state.config.antiShadowbanEnabled
-      ? randInt(chosenUploadAcc.minDelaySec, chosenUploadAcc.maxDelaySec)
-      : 0;
+    const jitterSec = !state.config.antiShadowbanEnabled
+      ? 0
+      : state.config.fastUploadMode !== false
+      ? isFirstInBatch
+        ? 0
+        : randInt(20, 45)
+      : randInt(chosenUploadAcc.minDelaySec, chosenUploadAcc.maxDelaySec);
     job.uploadDelaySec = jitterSec;
     job.uploadAccountUsed = `${chosenUploadAcc.platform.toUpperCase()} (${chosenUploadAcc.handle})`;
 
-    if (state.config.antiShadowbanEnabled) {
+    if (state.config.antiShadowbanEnabled && jitterSec > 0) {
       job.status = 'waiting_delay';
       chosenUploadAcc.status = 'waiting_jitter';
       this.setAgentStatus(
@@ -758,26 +1346,154 @@ class OfficeOrchestrator {
         label: `[${floorLabel}] Random Delay ${jitterSec}s (${chosenUploadAcc.handle})`,
         jobId: job.id,
       });
-      await this.delay(1600);
-      if (this.stopRequested) return;
+
+      if (useRealUpload && state.config.realTimeUploadDelay) {
+        const okWait = await this.waitInterruptibleSeconds(jitterSec, (rem) => {
+          state.agents.upload.currentTask = `Jeda aman anti-shadowban ${rem}s (${chosenUploadAcc.handle})`;
+          this.broadcastState();
+        });
+        if (!okWait) {
+          chosenUploadAcc.status = 'ready';
+          return;
+        }
+      } else {
+        await this.delay(1600);
+        if (this.stopRequested) return;
+      }
     }
 
     job.status = 'uploading';
     this.setAgentStatus('upload', 'mcp_call', `Posting ke ${chosenUploadAcc.handle}`);
-    job.caption = `Jangan skip kalau butuh ${product.productName.toLowerCase()}! Lagi promo Rp${product.priceIdr.toLocaleString('id-ID')} di keranjang 👇`;
-    job.hashtags = ['#racuntiktok', '#shopeeaffiliate', '#affiliatemarketing', `#${product.category.split(' ')[0].toLowerCase()}`];
 
     this.emitEvent({
       type: 'packet_transfer',
       fromNode: 'upload',
       toNode: 'mcp_rack',
       color: '#10b981',
-      label: `Upload ke ${chosenUploadAcc.platform.toUpperCase()} · ${chosenUploadAcc.handle}`,
+      label: `${useRealUpload ? 'Upload Nyata' : 'Upload'} ke ${chosenUploadAcc.platform.toUpperCase()} · ${chosenUploadAcc.handle}`,
       jobId: job.id,
     });
-    this.bumpMcpMetric('affiliate-upload-mcp', randInt(480, 820));
-    await this.delay(1400);
-    if (this.stopRequested) return;
+
+    if (useRealUpload) {
+      if (job.targetPlatform !== 'tiktok') {
+        chosenUploadAcc.status = 'ready';
+        this.failJobAndPauseBatch(
+          job,
+          'upload',
+          job.targetPlatform,
+          'Upload nyata Shopee belum diaktifkan (fokus TikTok terlebih dahulu). Ubah Platform Target ke TikTok Dulu.',
+          'Shopee Upload Belum Diaktifkan'
+        );
+        return;
+      }
+
+      try {
+        const upStart = Date.now();
+        let upRes: {
+          publishId: string;
+          remoteStatus: string;
+          detail: string;
+          yellowBasketStatus?: VideoJob['yellowBasketStatus'];
+          yellowBasketDetail?: string;
+        };
+
+        const uploadSrv = state.mcpServers.find((s) => s.id === 'affiliate-upload-mcp');
+        const hasDefaultUploadTool = uploadSrv?.tools.some((t) => t.name === 'upload_affiliate_video');
+
+        if (mcpClientManager.isConnected('affiliate-upload-mcp') && hasDefaultUploadTool) {
+          if (state.config.tiktokUploadEngine === 'tiktok_studio_browser') {
+            const profileId = resolveTiktokProfileId(chosenUploadAcc, state.config);
+            await closeProfileBrowser(profileId);
+          }
+          officeStore.persistNow();
+          const mcpUp = await mcpClientManager.callTool<{
+            ok?: boolean;
+            publishId?: string;
+            uploadId?: string;
+            remoteStatus?: string;
+            detail?: string;
+            yellowBasketStatus?: VideoJob['yellowBasketStatus'];
+            yellowBasketDetail?: string;
+            error?: string;
+            message?: string;
+          }>('affiliate-upload-mcp', 'upload_affiliate_video', {
+            platform: job.targetPlatform,
+            videoAssetId: job.id,
+            accountId: chosenUploadAcc.id,
+            mp4FilePath: job.videoFilePath || undefined,
+            productName: job.productName,
+            videoTitle: job.videoTitle,
+            tiktokProductId: job.tiktokProductId,
+            tiktokShowcaseTitle: job.tiktokShowcaseTitle,
+            tiktokProductQuery: job.tiktokProductQuery || job.productName,
+            hashtags: job.hashtags.slice(0, 5),
+            caption: job.caption,
+            tiktokUploadEngine: state.config.tiktokUploadEngine,
+            tiktokPublishMode: state.config.tiktokPublishMode,
+            tiktokPrivacyLevel: state.config.tiktokPrivacyLevel,
+            tiktokAccessToken: state.config.tiktokAccessToken,
+            sharedBrowserProfile: state.config.sharedBrowserProfile,
+            skipNotify: true,
+          }, 360_000);
+          if (mcpUp.isError || (!mcpUp.data?.publishId && !mcpUp.data?.uploadId)) {
+            const errCode = (mcpUp.data?.error as TiktokUploadError['code']) || 'upload_failed';
+            throw new TiktokUploadError(
+              errCode,
+              mcpUp.data?.message || mcpUp.rawText || 'MCP Upload TikTok gagal.'
+            );
+          }
+          upRes = {
+            publishId: mcpUp.data.publishId || mcpUp.data.uploadId || `up-${Date.now().toString(36)}`,
+            remoteStatus: mcpUp.data.remoteStatus || 'UPLOADED_VIA_MCP',
+            detail: mcpUp.data.detail || `MCP TikTok Upload (${chosenUploadAcc.handle})`,
+            yellowBasketStatus: mcpUp.data.yellowBasketStatus,
+            yellowBasketDetail: mcpUp.data.yellowBasketDetail,
+          };
+        } else {
+          upRes = await uploadRealToTikTok({
+            job,
+            account: chosenUploadAcc,
+            config: state.config,
+          });
+          this.bumpMcpMetric('affiliate-upload-mcp', Date.now() - upStart);
+        }
+
+        job.uploadPublishId = upRes.publishId;
+        job.uploadRemoteStatus = upRes.remoteStatus;
+        job.yellowBasketStatus = upRes.yellowBasketStatus;
+        job.yellowBasketDetail = upRes.yellowBasketDetail;
+        this.appendJobLog(job, 'upload', 'success', `${upRes.detail} (ID: ${upRes.publishId})`);
+      } catch (err) {
+        if (state.config.tiktokUploadEngine === 'tiktok_studio_browser') {
+          const pId = resolveTiktokProfileId(chosenUploadAcc, state.config);
+          await closeProfileBrowser(pId).catch(() => {});
+        }
+        chosenUploadAcc.status = 'ready';
+        const msg = err instanceof Error ? err.message : String(err);
+        const upErr = err instanceof TiktokUploadError ? err : null;
+        this.bumpMcpMetric('affiliate-upload-mcp', 700, true);
+        this.failJobAndPauseBatch(
+          job,
+          'upload',
+          job.targetPlatform,
+          msg,
+          upErr?.code === 'needs_human_auth'
+            ? 'TikTok Butuh Login / Verifikasi Chrome'
+            : 'Upload ke TikTok Gagal'
+        );
+        return;
+      }
+    } else {
+      this.bumpMcpMetric('affiliate-upload-mcp', randInt(480, 820));
+      await this.delay(1400);
+      if (this.stopRequested) return;
+      this.appendJobLog(
+        job,
+        'upload',
+        'success',
+        `Upload simulasi ke ${job.uploadAccountUsed} setelah random delay ${jitterSec}s (${uploadTokens.toLocaleString()} tok).`
+      );
+    }
 
     chosenUploadAcc.status = 'ready';
     chosenUploadAcc.uploadedToday += 1;
@@ -787,12 +1503,6 @@ class OfficeOrchestrator {
     state.agents.upload.tokensUsedToday += uploadTokens;
     state.agents.upload.cyclesCompletedToday += 1;
     state.metrics.tokensByAgent.upload += uploadTokens;
-    this.appendJobLog(
-      job,
-      'upload',
-      'success',
-      `Terupload ke ${job.uploadAccountUsed} setelah random delay ${jitterSec}s (${uploadTokens.toLocaleString()} tok).`
-    );
     this.setAgentStatus('upload', 'idle', 'Upload sukses, laporan dikirim ke Manajer');
 
     // Handoff Upload -> Manajer

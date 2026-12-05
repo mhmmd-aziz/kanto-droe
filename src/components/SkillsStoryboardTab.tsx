@@ -169,11 +169,25 @@ export const SkillsStoryboardTab: React.FC<SkillsStoryboardTabProps> = ({
               ))}
             </div>
 
+            {currentJob.promptCanvas1 && (
+              <div className="rounded-lg border border-[#e2ddd3] bg-white p-3.5 text-xs space-y-1.5 dark:border-[#2d2a26] dark:bg-[#191816]">
+                <div className="font-mono font-semibold text-[#d94e28]">
+                  Canvas 1 · Prompt Video Anti-Grid ({currentJob.skillUsed || '10s'})
+                </div>
+                <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap font-mono text-[11px] text-[#141413] dark:text-[#f4f2ed]">
+                  {currentJob.promptCanvas1}
+                </pre>
+              </div>
+            )}
+
             {currentJob.caption && (
               <div className="rounded-lg border border-[#e2ddd3] bg-white p-3.5 text-xs space-y-1 dark:border-[#2d2a26] dark:bg-[#191816]">
                 <div className="font-mono text-[#57544e] dark:text-[#a39e94]">
-                  Caption ({currentJob.uploadAccountUsed})
+                  Canvas 2 · Judul, Caption & Hashtag ({currentJob.uploadAccountUsed})
                 </div>
+                {currentJob.videoTitle && (
+                  <div className="font-semibold text-[#141413] dark:text-[#f4f2ed]">{currentJob.videoTitle}</div>
+                )}
                 <p className="text-[#141413] dark:text-[#f4f2ed]">{currentJob.caption}</p>
                 <div className="text-[#57544e] dark:text-[#a39e94] font-mono">
                   {currentJob.hashtags.join(' ')}

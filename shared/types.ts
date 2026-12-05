@@ -97,6 +97,15 @@ export interface SkillDefinition {
   updatedAt: string;
 }
 
+export type ProductSkillType = 'auto' | 'furniture' | 'bebas';
+export type PlatformMode = 'tiktok_only' | 'shopee_only' | 'both';
+export type VideoEngineMode = 'simulation' | 'google_veo_api' | 'google_flow_browser';
+export type TiktokUploadEngineMode = 'simulation' | 'tiktok_open_api' | 'tiktok_studio_browser';
+export type VeoModelId =
+  | 'veo-3.1-fast-generate-001'
+  | 'veo-3.1-generate-001'
+  | 'veo-2.0-generate-001';
+
 export type FlowAccountStatus =
   | 'active'
   | 'rate_limited'
@@ -108,6 +117,8 @@ export interface GoogleFlowAccount {
   id: string;
   label: string;
   email: string;
+  apiKey?: string;
+  profileDir?: string;
   dailyLimit: number;
   usedToday: number;
   status: FlowAccountStatus;
@@ -122,6 +133,9 @@ export interface UploadAccount {
   id: string;
   platform: 'tiktok' | 'shopee';
   handle: string;
+  profileDir?: string;
+  tiktokAccessToken?: string;
+  publishMode?: 'draft' | 'publish';
   enabled: boolean;
   minDelaySec: number;
   maxDelaySec: number;
@@ -141,9 +155,12 @@ export interface McpServerInfo {
   id: string;
   name: string;
   command: string;
+  args?: string[];
+  env?: Record<string, string>;
   scriptPath: string;
   transport: 'stdio' | 'http-bridge';
   connected: boolean;
+  lastError?: string | null;
   callsToday: number;
   errorsToday: number;
   avgLatencyMs: number;
@@ -190,6 +207,21 @@ export interface VideoJob {
   priceIdr: number;
   commissionPercent: number;
   trendScore: number;
+  skillUsed?: 'prompt-affliate-furniture' | '10-s-tiktok-affiliate-storyboard-video-prompt-generator-10s';
+  dimensionsCm?: string;
+  productUrl?: string;
+  tiktokProductId?: string;
+  tiktokShowcaseTitle?: string;
+  tiktokProductQuery?: string;
+  productImagePath?: string;
+  productImageUrl?: string;
+  modelImagePath?: string;
+  modelImageUrl?: string;
+  videoTitle?: string;
+  promptCanvas1?: string;
+  captionCanvas2?: string;
+  yellowBasketStatus?: 'attached' | 'draft_pending' | 'skipped' | 'not_found';
+  yellowBasketDetail?: string;
   status: VideoJobStatus;
   currentAgent: AgentId | null;
   generationAttempts: number;
@@ -198,6 +230,11 @@ export interface VideoJob {
   uploadAccountUsed: string | null;
   uploadDelaySec: number;
   durationSec: number;
+  videoUrl: string | null;
+  videoFilePath: string | null;
+  videoProviderUsed: string | null;
+  uploadPublishId: string | null;
+  uploadRemoteStatus: string | null;
   tokens: {
     analisis: number;
     editor: number;
@@ -215,6 +252,14 @@ export interface VideoJob {
   logs: VideoJobLog[];
 }
 
+export type ProductResearchSource =
+  | 'tiktok_showcase'
+  | 'tiktok_marketplace'
+  | 'tiktok_viral_search'
+  | 'tiktok_creative_center'
+  | 'manual'
+  | 'sample';
+
 export interface ProductSeed {
   id: string;
   productName: string;
@@ -224,6 +269,21 @@ export interface ProductSeed {
   commissionPercent: number;
   trendScore: number;
   sellingPoints: string[];
+  skillType?: ProductSkillType;
+  dimensionsCm?: string;
+  productUrl?: string;
+  tiktokProductId?: string;
+  tiktokShowcaseTitle?: string;
+  tiktokShopName?: string;
+  tiktokProductQuery?: string;
+  productImagePath?: string;
+  productImageUrl?: string;
+  modelImagePath?: string;
+  modelImageUrl?: string;
+  researchSource?: ProductResearchSource;
+  soldCountLabel?: string;
+  potentialReason?: string;
+  fetchedAt?: string;
 }
 
 export type OfficeEventType =
@@ -261,6 +321,24 @@ export interface OfficeConfig {
   revisionLoopProbability: number; // 0..1
   simSpeed: 1 | 5 | 20 | 60;
   executionMode: 'simulation' | 'live_api';
+  platformMode: PlatformMode;
+  videoEngine: VideoEngineMode;
+  tiktokUploadEngine: TiktokUploadEngineMode;
+  veoModel: VeoModelId;
+  tiktokPublishMode: 'draft' | 'publish';
+  tiktokPrivacyLevel: 'SELF_ONLY' | 'MUTUAL_FOLLOW_FRIENDS' | 'PUBLIC_TO_EVERYONE';
+  tiktokAccessToken: string;
+  sharedBrowserProfile: boolean;
+  realTimeUploadDelay: boolean;
+  fastUploadMode?: boolean;
+  defaultModelImagePath?: string;
+  defaultModelImageUrl?: string;
+  defaultModelDescription?: string;
+  preferredSkillType?: ProductSkillType;
+  autoResearchTikTok?: boolean;
+  uiExperienceMode?: 'simple' | 'pro';
+  lastResearchedAt?: string;
+  lastResearchSummary?: string;
   orchestratorFramework: 'built_in' | 'n8n' | 'langgraph' | 'claude_desktop';
   autoResetMemoryPerCycle: boolean;
   antiShadowbanEnabled: boolean;

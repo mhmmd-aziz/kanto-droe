@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { VideoJob } from '../../shared/types';
 import { formatIdr } from '../../shared/models';
 import {
+  Check,
+  Copy,
   Download,
   Pause,
   Play,
@@ -38,6 +40,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ job, onClose
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
+  const [viewMode, setViewMode] = useState<'mp4' | 'canvas'>('mp4');
+  const [copiedKey, setCopiedKey] = useState<'canvas1' | 'canvas2' | null>(null);
+
+  const handleCopyText = (key: 'canvas1' | 'canvas2', text: string) => {
+    void navigator.clipboard?.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey((c) => (c === key ? null : c)), 1600);
+  };
 
   const currentTimeRef = useRef(0);
   const isPlayingRef = useRef(true);
@@ -51,6 +61,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ job, onClose
     setIsPlaying(true);
     isPlayingRef.current = true;
     lastSpokenPanelRef.current = -1;
+    setViewMode(job?.videoUrl ? 'mp4' : 'canvas');
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && job) onClose();
     };
@@ -396,97 +407,167 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ job, onClose
 
         {/* Left: 9:16 Vertical Video Stage */}
         <div className="flex flex-col items-center justify-center bg-[#f6f4ef] dark:bg-[#111110] p-5 lg:w-[370px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#e2ddd3] dark:border-[#2d2a26]">
-          <div className="relative overflow-hidden rounded-lg border border-[#e2ddd3] dark:border-[#2d2a26] w-[265px] h-[471px] sm:w-[290px] sm:h-[515px] bg-black">
-            <canvas
-              ref={canvasRef}
-              width={540}
-              height={960}
-              className="h-full w-full object-contain"
-            />
-          </div>
-
-          <div className="mt-3 w-full max-w-[290px] space-y-2.5">
-            <label className="sr-only" htmlFor="video-scrubber">
-              Posisi waktu video
-            </label>
-            <input
-              id="video-scrubber"
-              type="range"
-              min={0}
-              max={duration}
-              step={0.05}
-              value={currentTime}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                currentTimeRef.current = v;
-                setCurrentTime(v);
-              }}
-              className="w-full accent-[#d94e28]"
-            />
-
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setIsPlaying((p) => !p)}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md bg-[#d94e28] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#bf401e] transition"
-                >
-                  {isPlaying ? (
-                    <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  {isPlaying ? 'Jeda' : 'Putar'}
-                </button>
-                <button
-                  type="button"
-                  aria-label="Ulangi dari awal"
-                  onClick={() => {
-                    currentTimeRef.current = 0;
-                    setCurrentTime(0);
-                    lastSpokenPanelRef.current = -1;
-                    setIsPlaying(true);
-                  }}
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#e2ddd3] bg-white text-[#57544e] hover:text-[#141413] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#a39e94] dark:hover:text-[#f4f2ed]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={voiceEnabled ? 'Matikan suara narasi' : 'Aktifkan suara narasi'}
-                  onClick={() => setVoiceEnabled((v) => !v)}
-                  className={`inline-flex h-9 w-9 items-center justify-center rounded-md border transition ${
-                    voiceEnabled
-                      ? 'border-[#d94e28] bg-[#d94e28]/10 text-[#d94e28]'
-                      : 'border-[#e2ddd3] bg-white text-[#57544e] hover:text-[#141413] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#a39e94] dark:hover:text-[#f4f2ed]'
-                  }`}
-                >
-                  {voiceEnabled ? (
-                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-
+          {job.videoUrl && (
+            <div className="mb-2.5 flex items-center gap-1 rounded-md border border-[#e2ddd3] bg-white p-0.5 text-xs dark:border-[#2d2a26] dark:bg-[#191816]">
               <button
                 type="button"
-                onClick={() => void handleDownloadWebm()}
-                disabled={isExporting}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#e2ddd3] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#efece5] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed] dark:hover:bg-[#2d2a26] disabled:opacity-60"
+                onClick={() => setViewMode('mp4')}
+                className={`rounded px-2.5 py-1 font-medium transition ${
+                  viewMode === 'mp4'
+                    ? 'bg-[#d94e28] text-white'
+                    : 'text-[#57544e] dark:text-[#a39e94]'
+                }`}
               >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                {isExporting ? `Render ${exportProgress}%` : 'Unduh .webm'}
+                MP4 Asli
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('canvas')}
+                className={`rounded px-2.5 py-1 font-medium transition ${
+                  viewMode === 'canvas'
+                    ? 'bg-[#d94e28] text-white'
+                    : 'text-[#57544e] dark:text-[#a39e94]'
+                }`}
+              >
+                Preview Storyboard
               </button>
             </div>
+          )}
+
+          <div className="relative overflow-hidden rounded-lg border border-[#e2ddd3] dark:border-[#2d2a26] w-[265px] h-[471px] sm:w-[290px] sm:h-[515px] bg-black">
+            {job.videoUrl && viewMode === 'mp4' ? (
+              <video
+                src={job.videoUrl}
+                controls
+                playsInline
+                autoPlay
+                loop
+                className="h-full w-full object-contain bg-black"
+              />
+            ) : (
+              <canvas
+                ref={canvasRef}
+                width={540}
+                height={960}
+                className="h-full w-full object-contain"
+              />
+            )}
           </div>
+
+          {job.videoUrl && viewMode === 'mp4' ? (
+            <div className="mt-3 flex w-full max-w-[290px] items-center justify-between gap-2">
+              <span className="text-xs font-mono text-emerald-700 dark:text-emerald-400 truncate">
+                {job.videoProviderUsed || 'MP4 Terrender'}
+              </span>
+              <a
+                href={job.videoUrl}
+                download={`kantor-ai-${job.cycleNumber}-tiktok.mp4`}
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-md bg-[#d94e28] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#bf401e] transition"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Unduh .mp4
+              </a>
+            </div>
+          ) : (
+            <div className="mt-3 w-full max-w-[290px] space-y-2.5">
+              <label className="sr-only" htmlFor="video-scrubber">
+                Posisi waktu video
+              </label>
+              <input
+                id="video-scrubber"
+                type="range"
+                min={0}
+                max={duration}
+                step={0.05}
+                value={currentTime}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  currentTimeRef.current = v;
+                  setCurrentTime(v);
+                }}
+                className="w-full accent-[#d94e28]"
+              />
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsPlaying((p) => !p)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md bg-[#d94e28] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#bf401e] transition"
+                  >
+                    {isPlaying ? (
+                      <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {isPlaying ? 'Jeda' : 'Putar'}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Ulangi dari awal"
+                    onClick={() => {
+                      currentTimeRef.current = 0;
+                      setCurrentTime(0);
+                      lastSpokenPanelRef.current = -1;
+                      setIsPlaying(true);
+                    }}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#e2ddd3] bg-white text-[#57544e] hover:text-[#141413] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#a39e94] dark:hover:text-[#f4f2ed]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={voiceEnabled ? 'Matikan suara narasi' : 'Aktifkan suara narasi'}
+                    onClick={() => setVoiceEnabled((v) => !v)}
+                    className={`inline-flex h-9 w-9 items-center justify-center rounded-md border transition ${
+                      voiceEnabled
+                        ? 'border-[#d94e28] bg-[#d94e28]/10 text-[#d94e28]'
+                        : 'border-[#e2ddd3] bg-white text-[#57544e] hover:text-[#141413] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#a39e94] dark:hover:text-[#f4f2ed]'
+                    }`}
+                  >
+                    {voiceEnabled ? (
+                      <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadWebm()}
+                  disabled={isExporting}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#e2ddd3] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#efece5] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed] dark:hover:bg-[#2d2a26] disabled:opacity-60"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  {isExporting ? `Render ${exportProgress}%` : 'Unduh .webm'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right: Video Metadata + Synced 12-Panel Timeline */}
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
           <div>
-            <div className="text-xs font-mono text-[#d94e28]">
-              Video #{job.cycleNumber} · {job.durationSec} detik · {job.targetPlatform.toUpperCase()}
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+              <span className="text-[#d94e28]">
+                Video #{job.cycleNumber} · {job.durationSec} detik · {job.targetPlatform.toUpperCase()}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[11px] ${
+                  job.videoUrl
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-[#efece5] text-[#57544e] dark:bg-[#22201d] dark:text-[#a39e94]'
+                }`}
+              >
+                {job.videoUrl ? 'MP4 Nyata' : 'Simulasi Canvas'}
+              </span>
+              {job.uploadPublishId && (
+                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                  TikTok: {job.uploadRemoteStatus} ({job.uploadPublishId})
+                </span>
+              )}
             </div>
             <h2 className="mt-1 text-lg font-semibold text-[#141413] dark:text-[#f4f2ed] pr-10">
               {job.productName}
@@ -502,13 +583,64 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({ job, onClose
             </div>
           </div>
 
-          {job.caption && (
-            <div className="rounded-lg border border-[#e2ddd3] bg-[#f6f4ef] p-3.5 text-xs space-y-1 dark:border-[#2d2a26] dark:bg-[#111110]">
-              <div className="font-mono text-[#57544e] dark:text-[#a39e94]">Caption & Hashtags</div>
-              <p className="text-[#141413] dark:text-[#f4f2ed]">{job.caption}</p>
-              <div className="text-[#57544e] dark:text-[#a39e94] font-mono">
-                {job.hashtags.join(' ')}
-              </div>
+          {(job.promptCanvas1 || job.caption) && (
+            <div className="space-y-3">
+              {job.promptCanvas1 && (
+                <div className="rounded-lg border border-[#e2ddd3] bg-[#f6f4ef] p-3.5 text-xs space-y-2 dark:border-[#2d2a26] dark:bg-[#111110]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-[#d94e28]">
+                      Canvas 1 · Prompt Video Anti-Grid ({job.skillUsed || '10s'})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText('canvas1', job.promptCanvas1 || '')}
+                      className="inline-flex items-center gap-1 rounded bg-[#141413] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#2a2723] dark:bg-[#f4f2ed] dark:text-[#111110]"
+                    >
+                      {copiedKey === 'canvas1' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey === 'canvas1' ? 'Tersalin' : 'Copy'}
+                    </button>
+                  </div>
+                  <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap font-mono text-[11px] text-[#141413] dark:text-[#f4f2ed]">
+                    {job.promptCanvas1}
+                  </pre>
+                </div>
+              )}
+
+              {job.caption && (
+                <div className="rounded-lg border border-[#e2ddd3] bg-[#f6f4ef] p-3.5 text-xs space-y-1.5 dark:border-[#2d2a26] dark:bg-[#111110]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[#57544e] dark:text-[#a39e94]">
+                      Canvas 2 · Judul, Caption & Hashtag ({job.hashtags.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyText(
+                          'canvas2',
+                          job.captionCanvas2 ||
+                            `${job.videoTitle ? job.videoTitle + '\n\n' : ''}${job.caption}\n\n${job.hashtags.join(' ')}`
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded bg-[#141413] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#2a2723] dark:bg-[#f4f2ed] dark:text-[#111110]"
+                    >
+                      {copiedKey === 'canvas2' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey === 'canvas2' ? 'Tersalin' : 'Copy'}
+                    </button>
+                  </div>
+                  {job.videoTitle && (
+                    <div className="font-semibold text-[#141413] dark:text-[#f4f2ed]">{job.videoTitle}</div>
+                  )}
+                  <p className="text-[#141413] dark:text-[#f4f2ed]">{job.caption}</p>
+                  <div className="text-[#57544e] dark:text-[#a39e94] font-mono">
+                    {job.hashtags.join(' ')}
+                  </div>
+                  {job.yellowBasketDetail && (
+                    <div className="pt-1 text-[11px] font-mono text-amber-700 dark:text-amber-300">
+                      Keranjang Kuning: {job.yellowBasketDetail}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

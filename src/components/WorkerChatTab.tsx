@@ -42,12 +42,46 @@ const ROSTER_GROUPS: RosterGroup[] = [
   },
 ];
 
-const QUICK_PROMPTS = [
-  'Status kerja sekarang?',
-  'Cek sisa kredit Flow',
-  'Jalankan 1 tiket video',
-  'Isi ulang pool',
-];
+function getQuickPromptsForWorker(workerId: WorkerNodeId): string[] {
+  if (workerId.endsWith('-analisis')) {
+    return [
+      'Produk apa saja di Etalase yang siap?',
+      'Produk mana yang komisinya paling bagus?',
+      'Produk terakhir yang dipilih apa?',
+      'Jalankan 1 tiket video',
+    ];
+  }
+  if (workerId.endsWith('-editor')) {
+    return [
+      'Skill & prompt video terakhir apa?',
+      'Apakah video MP4 terakhir sudah jadi?',
+      'Cek sisa kredit Flow',
+      'Kenapa Google Flow sempat gagal?',
+    ];
+  }
+  if (workerId.endsWith('-upload')) {
+    return [
+      'Apakah keranjang kuning terakhir tertaut?',
+      'Kenapa proses upload / jeda sempat lama?',
+      'Mode upload & posting sekarang apa?',
+      'Akun TikTok yang dipakai sekarang apa?',
+    ];
+  }
+  if (workerId.endsWith('-manajer')) {
+    return [
+      'Ringkas status 4 video terakhir',
+      'Kenapa proses terakhir gagal/berhenti?',
+      'Berapa total biaya & token hari ini?',
+      'Jalankan 1 tiket video',
+    ];
+  }
+  return [
+    'Apa masalah atau pengingat aktif sekarang?',
+    'Cek status login Google Flow & TikTok',
+    'Cek sisa kredit Flow',
+    'Isi ulang pool',
+  ];
+}
 
 export const WorkerChatTab: React.FC<WorkerChatTabProps> = ({
   state,
@@ -62,6 +96,7 @@ export const WorkerChatTab: React.FC<WorkerChatTabProps> = ({
   const messages = state.chatHistory[selectedWorkerId] ?? [];
   const activeReminders = state.reminders.filter((r) => !r.dismissed);
 
+  const quickPrompts = getQuickPromptsForWorker(selectedWorkerId);
   const selectedMember =
     ROSTER_GROUPS.flatMap((g) => g.members).find((m) => m.id === selectedWorkerId) ??
     ROSTER_GROUPS[0].members[0];
@@ -266,7 +301,7 @@ export const WorkerChatTab: React.FC<WorkerChatTabProps> = ({
                         : 'border border-[#e2ddd3] bg-white text-[#141413] dark:border-[#2d2a26] dark:bg-[#191816] dark:text-[#f4f2ed]'
                     }`}
                   >
-                    <p>{msg.text}</p>
+                    <p className="whitespace-pre-line">{msg.text}</p>
                     {msg.actionExecuted && (
                       <div className="mt-1.5 border-t border-[#e2ddd3] pt-1 text-[11px] font-mono text-emerald-700 dark:border-[#2d2a26] dark:text-emerald-400">
                         Aksi dijalankan: {msg.actionExecuted}
@@ -282,7 +317,7 @@ export const WorkerChatTab: React.FC<WorkerChatTabProps> = ({
         {/* Quick Prompts + Input Form */}
         <div className="border-t border-[#e2ddd3] bg-white p-3 space-y-2.5 dark:border-[#2d2a26] dark:bg-[#191816]">
           <div className="flex flex-wrap gap-1.5">
-            {QUICK_PROMPTS.map((q) => (
+            {quickPrompts.map((q) => (
               <button
                 key={q}
                 type="button"

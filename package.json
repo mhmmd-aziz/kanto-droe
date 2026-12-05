@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "concurrently -n API,WEB -c cyan,magenta \"tsx watch server/index.ts\" \"vite\"",
-    "dev:server": "tsx watch server/index.ts",
+    "dev": "concurrently -n API,WEB -c cyan,magenta \"tsx server/index.ts\" \"vite\"",
+    "dev:server": "tsx server/index.ts",
     "dev:web": "vite",
     "build": "vite build && tsc -p tsconfig.server.json --noEmit",
     "preview": "vite preview",
@@ -21,6 +21,7 @@
     "dotenv": "^16.4.7",
     "express": "^5.3.0",
     "lucide-react": "^1.83.0",
+    "playwright-core": "^1.65.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "three": "^0.187.0",

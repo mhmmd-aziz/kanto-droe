@@ -79,6 +79,16 @@ export const QueueAnalyticsTab: React.FC<QueueAnalyticsTabProps> = ({
                         )}
                         {job.status}
                       </span>
+                      {job.errorMessage && (
+                        <div className="mt-0.5 text-[11px] text-rose-600 dark:text-rose-400 max-w-[200px] truncate" title={job.errorMessage}>
+                          {job.errorMessage}
+                        </div>
+                      )}
+                      {job.uploadRemoteStatus && (
+                        <div className="mt-0.5 text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                          {job.uploadRemoteStatus}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3.5 py-2.5 font-mono tabular-nums">
                       {job.tokens.total.toLocaleString()}

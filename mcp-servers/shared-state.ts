@@ -5,23 +5,50 @@ import { createDefaultOfficeState } from '../server/defaults';
 
 const STATE_FILE = path.resolve(process.cwd(), 'data', 'office-state.json');
 
-export function readOfficeState(): OfficeRuntimeState {
+/**
+ * Write JSON atomically via a temporary file + rename so concurrent MCP readers
+ * never observe a truncated file.
+ */
+export function atomicWriteJsonSync(filePath: string, data: unknown): void {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const json = JSON.stringify(data, null, 2);
+  const tmpFile = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpFile, json, 'utf-8');
   try {
-    if (fs.existsSync(STATE_FILE)) {
-      return JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8')) as OfficeRuntimeState;
+    fs.renameSync(tmpFile, filePath);
+  } catch (err) {
+    try {
+      fs.writeFileSync(filePath, json, 'utf-8');
+    } finally {
+      fs.rmSync(tmpFile, { force: true });
     }
-  } catch {
-    // Fallback
+    if (!fs.existsSync(filePath)) throw err;
+  }
+}
+
+export function readOfficeState(): OfficeRuntimeState {
+  if (fs.existsSync(STATE_FILE)) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const raw = fs.readFileSync(STATE_FILE, 'utf-8');
+        if (raw.trim().length > 0) {
+          return JSON.parse(raw) as OfficeRuntimeState;
+        }
+      } catch (err) {
+        if (attempt === 2) {
+          console.error('[shared-state] Failed to read office-state.json:', err);
+        }
+      }
+    }
   }
   return createDefaultOfficeState();
 }
 
 export function writeOfficeState(state: OfficeRuntimeState) {
-  const dir = path.dirname(STATE_FILE);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf-8');
+  atomicWriteJsonSync(STATE_FILE, state);
 }
 
 export async function notifyOfficeUi(payload: Record<string, unknown>) {

@@ -2,6 +2,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import * as z from 'zod/v4';
 import { notifyOfficeUi, readOfficeState, writeOfficeState } from './shared-state';
+import { generateRealVideo, VideoGenerationError } from '../server/providers/videoGenerator';
+import type { OfficeConfig, VideoJob } from '../shared/types';
 
 const server = new McpServer({
   name: 'google-flow-pool-mcp',
@@ -35,15 +37,51 @@ server.registerTool(
   'generate_10s_video',
   {
     description:
-      'Generate video 10 detik dari prompt 12-panel. Otomatis merotasi akun saat mendeteksi insufficient_credits atau rate_limit_exceeded.',
+      'Generate video 9:16 lewat Google Flow / Veo dan merotasi akun saat kredit habis atau rate limit.',
     inputSchema: {
       productName: z.string(),
       storyboardPrompt: z.string(),
+      jobId: z.string().optional(),
+      accountId: z.string().optional(),
+      promptCanvas1: z.string().optional(),
+      modelImagePath: z.string().optional(),
+      productImagePath: z.string().optional(),
+      dimensionsCm: z.string().optional(),
+      videoEngine: z.enum(['simulation', 'google_veo_api', 'google_flow_browser']).optional(),
+      veoModel: z.string().optional(),
+      sharedBrowserProfile: z.boolean().optional(),
+      geminiApiKey: z.string().optional(),
+      defaultModelImagePath: z.string().optional(),
+      skipNotify: z.boolean().optional().default(false),
       simulateRateLimit: z.boolean().optional().default(false),
     },
   },
-  async ({ productName, storyboardPrompt, simulateRateLimit }) => {
+  async ({
+    productName,
+    storyboardPrompt,
+    jobId,
+    accountId,
+    promptCanvas1,
+    modelImagePath,
+    productImagePath,
+    dimensionsCm,
+    videoEngine,
+    veoModel,
+    sharedBrowserProfile,
+    geminiApiKey,
+    defaultModelImagePath,
+    skipNotify,
+    simulateRateLimit,
+  }) => {
     const state = readOfficeState();
+    const effectiveConfig: OfficeConfig = {
+      ...state.config,
+      videoEngine: videoEngine ?? state.config.videoEngine,
+      veoModel: (veoModel as OfficeConfig['veoModel']) || state.config.veoModel,
+      sharedBrowserProfile: sharedBrowserProfile ?? state.config.sharedBrowserProfile,
+      geminiApiKey: geminiApiKey || state.config.geminiApiKey,
+      defaultModelImagePath: defaultModelImagePath || state.config.defaultModelImagePath,
+    };
     let rotatedFrom: string | null = null;
 
     if (simulateRateLimit) {
@@ -65,7 +103,13 @@ server.registerTool(
       }
     }
 
-    const active = state.flowAccounts.find((a) => a.status === 'active' && a.usedToday < a.dailyLimit);
+    const active =
+      (accountId
+        ? state.flowAccounts.find(
+            (a) => a.id === accountId && a.status === 'active' && a.usedToday < a.dailyLimit
+          )
+        : undefined) ?? state.flowAccounts.find((a) => a.status === 'active' && a.usedToday < a.dailyLimit);
+
     if (!active) {
       return {
         isError: true,
@@ -74,6 +118,7 @@ server.registerTool(
             type: 'text',
             text: JSON.stringify({
               error: 'insufficient_credits',
+              retryable: true,
               message: 'Seluruh akun Google Flow di pool telah mencapai batas kredit harian.',
             }),
           },
@@ -81,23 +126,133 @@ server.registerTool(
       };
     }
 
-    active.usedToday += 1;
-    active.lastUsedAt = new Date().toISOString();
-    if (active.usedToday >= active.dailyLimit) {
-      active.status = 'insufficient_credits';
-      active.lastError = 'Kuota harian habis setelah render ini';
-    }
-    writeOfficeState(state);
+    let videoFilePath: string | null = null;
+    let videoUrl: string | null = null;
+    let durationSec = 10;
+    let providerLabel = `Google Flow Pool (${active.label})`;
 
-    await notifyOfficeUi({
-      type: rotatedFrom ? 'account_rotate' : 'packet_transfer',
-      fromNode: 'editor',
-      toNode: 'flow_pool',
-      color: rotatedFrom ? '#f59e0b' : '#a855f7',
-      label: rotatedFrom
-        ? `MCP Auto-Rotate (${rotatedFrom} -> ${active.label}) untuk ${productName}`
-        : `MCP Google Flow Render 10s (${active.label})`,
-    });
+    if (effectiveConfig.videoEngine !== 'simulation') {
+      const targetJobId = jobId || `mcp-${Date.now().toString(36)}`;
+      const syntheticJob: VideoJob = {
+        id: targetJobId,
+        cycleNumber: state.metrics.videosCompleted + 1,
+        productName,
+        category: 'Affiliate',
+        sourcePlatform: 'tiktok',
+        targetPlatform: 'tiktok',
+        priceIdr: 99000,
+        commissionPercent: 10,
+        trendScore: 90,
+        dimensionsCm,
+        modelImagePath,
+        productImagePath,
+        promptCanvas1: promptCanvas1 || storyboardPrompt,
+        status: 'generating_video',
+        currentAgent: 'editor',
+        generationAttempts: 1,
+        revisionLoops: 0,
+        flowAccountUsed: active.label,
+        uploadAccountUsed: null,
+        uploadDelaySec: 0,
+        durationSec: 8,
+        videoUrl: null,
+        videoFilePath: null,
+        videoProviderUsed: null,
+        uploadPublishId: null,
+        uploadRemoteStatus: null,
+        tokens: { analisis: 0, editor: 0, upload: 0, manajer: 0, total: 0 },
+        costUsd: 0,
+        storyboard: [
+          {
+            panel: 1,
+            timeRange: '0.0s-8.0s',
+            visualPrompt: storyboardPrompt,
+            camera: 'Studio 9:16',
+            dialogue: productName,
+            subtitleLine: productName.toUpperCase(),
+          },
+        ],
+        caption: productName,
+        hashtags: ['#tiktokaffiliate'],
+        errorMessage: null,
+        createdAt: new Date().toISOString(),
+        completedAt: null,
+        logs: [],
+      };
+
+      try {
+        const res = await generateRealVideo({
+          job: syntheticJob,
+          account: active,
+          config: effectiveConfig,
+          isStopped: () => false,
+        });
+        videoFilePath = res.filePath;
+        videoUrl = res.publicUrl;
+        durationSec = res.durationSec;
+        providerLabel = res.providerLabel;
+      } catch (err) {
+        const videoErr = err instanceof VideoGenerationError ? err : null;
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                error: videoErr?.code ?? 'generation_failed',
+                retryable: videoErr?.retryableWithPoolRotation ?? false,
+                accountId: active.id,
+                message: err instanceof Error ? err.message : String(err),
+              }),
+            },
+          ],
+        };
+      }
+
+      if (!videoFilePath || !videoUrl) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                error: 'generation_failed',
+                retryable: false,
+                accountId: active.id,
+                message: `Render Google Flow (${active.label}) belum menghasilkan file MP4 valid.`,
+              }),
+            },
+          ],
+        };
+      }
+    }
+
+    const nextUsedToday = active.usedToday + 1;
+    if (!skipNotify) {
+      const freshState = readOfficeState();
+      const freshAcc = freshState.flowAccounts.find((a) => a.id === active.id);
+      if (freshAcc) {
+        freshAcc.usedToday += 1;
+        freshAcc.lastUsedAt = new Date().toISOString();
+        if (freshAcc.usedToday >= freshAcc.dailyLimit) {
+          freshAcc.status = 'insufficient_credits';
+          freshAcc.lastError = 'Kuota harian habis setelah render ini';
+        }
+        writeOfficeState(freshState);
+      }
+    }
+
+    if (!skipNotify) {
+      await notifyOfficeUi({
+        type: rotatedFrom ? 'account_rotate' : 'packet_transfer',
+        fromNode: 'editor',
+        toNode: 'flow_pool',
+        color: rotatedFrom ? '#f59e0b' : '#a855f7',
+        label: rotatedFrom
+          ? `MCP Auto-Rotate (${rotatedFrom} -> ${active.label}) untuk ${productName}`
+          : `MCP Google Flow Render (${active.label})`,
+      });
+    }
 
     return {
       content: [
@@ -107,10 +262,14 @@ server.registerTool(
             {
               ok: true,
               videoAssetId: `flow-vid-${Date.now().toString(36)}`,
-              durationSec: 10,
+              videoFilePath,
+              videoUrl,
+              providerLabel,
+              durationSec,
+              accountId: active.id,
               accountUsed: active.label,
               rotatedFrom,
-              remainingOnAccount: Math.max(0, active.dailyLimit - active.usedToday),
+              remainingOnAccount: Math.max(0, active.dailyLimit - nextUsedToday),
               promptDigestLength: storyboardPrompt.length,
             },
             null,

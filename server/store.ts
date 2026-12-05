@@ -1,7 +1,16 @@
 import fs from 'fs';
 import path from 'path';
 import type { OfficeRuntimeState } from '../shared/types';
-import { createDefaultOfficeState, createInitialMetrics } from './defaults';
+import { atomicWriteJsonSync } from '../mcp-servers/shared-state';
+import {
+  createDefaultOfficeState,
+  createInitialMetrics,
+  DEFAULT_MODEL_FILE,
+  DEFAULT_MODEL_PUBLIC_URL,
+  DEFAULT_MODEL_VISUAL_DESC,
+  DEFAULT_PRODUCT_CATALOG,
+  DEFAULT_SKILLS,
+} from './defaults';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STATE_FILE = path.join(DATA_DIR, 'office-state.json');
@@ -37,21 +46,111 @@ class OfficeStore {
           config: {
             ...defaults.config,
             ...(parsed.config ?? {}),
+            defaultModelImagePath:
+              parsed.config?.defaultModelImagePath ||
+              (fs.existsSync(DEFAULT_MODEL_FILE) ? DEFAULT_MODEL_FILE : ''),
+            defaultModelImageUrl:
+              parsed.config?.defaultModelImageUrl ||
+              (fs.existsSync(DEFAULT_MODEL_FILE) ? DEFAULT_MODEL_PUBLIC_URL : ''),
+            defaultModelDescription:
+              parsed.config?.defaultModelDescription || DEFAULT_MODEL_VISUAL_DESC,
+            preferredSkillType: parsed.config?.preferredSkillType || 'auto',
+            autoResearchTikTok: parsed.config?.autoResearchTikTok ?? true,
+            fastUploadMode: parsed.config?.fastUploadMode ?? true,
+            uiExperienceMode: parsed.config?.uiExperienceMode || 'simple',
           },
           agents: {
             analisis: { ...defaults.agents.analisis, ...(parsed.agents?.analisis ?? {}), status: 'idle' },
-            editor: { ...defaults.agents.editor, ...(parsed.agents?.editor ?? {}), status: 'idle' },
+            editor: {
+              ...defaults.agents.editor,
+              ...(parsed.agents?.editor ?? {}),
+              skillIds:
+                parsed.agents?.editor?.skillIds?.length &&
+                !parsed.agents.editor.skillIds.includes('skill-storyboard-12-panel')
+                  ? parsed.agents.editor.skillIds
+                  : defaults.agents.editor.skillIds,
+              status: 'idle',
+            },
             upload: { ...defaults.agents.upload, ...(parsed.agents?.upload ?? {}), status: 'idle' },
             manajer: { ...defaults.agents.manajer, ...(parsed.agents?.manajer ?? {}), status: 'idle' },
           },
-          skills: parsed.skills?.length ? parsed.skills : defaults.skills,
-          flowAccounts: parsed.flowAccounts?.length ? parsed.flowAccounts : defaults.flowAccounts,
-          uploadAccounts: parsed.uploadAccounts?.length ? parsed.uploadAccounts : defaults.uploadAccounts,
-          mcpServers: parsed.mcpServers?.length ? parsed.mcpServers : defaults.mcpServers,
-          productCatalog: parsed.productCatalog?.length ? parsed.productCatalog : defaults.productCatalog,
-          jobs: parsed.jobs ?? [],
+          skills: (() => {
+            const existing = parsed.skills ?? [];
+            const customOrKept = existing.filter(
+              (s) => s.id !== 'skill-storyboard-12-panel' && s.id !== 'skill-line-by-line-subtitle'
+            );
+            const map = new Map<string, (typeof DEFAULT_SKILLS)[number]>();
+            for (const s of DEFAULT_SKILLS) map.set(s.id, s);
+            for (const s of customOrKept) {
+              if (!map.has(s.id)) {
+                map.set(s.id, s);
+              }
+            }
+            return Array.from(map.values());
+          })(),
+          flowAccounts: parsed.flowAccounts?.length
+            ? parsed.flowAccounts.map((acc, idx) => ({
+                ...acc,
+                profileDir: acc.profileDir || `flow-0${idx + 1}`,
+              }))
+            : defaults.flowAccounts,
+          uploadAccounts: parsed.uploadAccounts?.length
+            ? parsed.uploadAccounts.map((acc) => ({
+                ...acc,
+                profileDir: acc.profileDir || acc.id,
+                publishMode: acc.publishMode || 'draft',
+              }))
+            : defaults.uploadAccounts,
+          mcpServers: parsed.mcpServers?.length
+            ? parsed.mcpServers.map((srv) => ({
+                ...srv,
+                connected: false,
+                lastError: null,
+              }))
+            : defaults.mcpServers,
+          productCatalog: (() => {
+            const base = (parsed.productCatalog?.length ? [...parsed.productCatalog] : [...defaults.productCatalog]).map(
+              (p) => ({
+                ...p,
+                researchSource: p.researchSource ?? ('sample' as const),
+              })
+            );
+            const existingIds = new Set(base.map((p) => p.id));
+            const newFurniture = DEFAULT_PRODUCT_CATALOG.filter(
+              (p) => p.skillType === 'furniture' && !existingIds.has(p.id)
+            ).map((p) => ({ ...p, researchSource: 'sample' as const }));
+            return [...newFurniture, ...base];
+          })(),
+          jobs: (parsed.jobs ?? []).map((job) => {
+            const staleActive = [
+              'analyzing',
+              'scripting',
+              'generating_video',
+              'retrying_flow',
+              'uploading',
+              'waiting_delay',
+              'qa_reset',
+            ].includes(job.status);
+            return {
+              ...job,
+              status: staleActive ? 'failed' : job.status,
+              currentAgent: staleActive ? null : job.currentAgent,
+              errorMessage: staleActive
+                ? job.errorMessage || 'Terhenti saat server restart. Silakan klik Jalankan 1 Video lagi.'
+                : job.errorMessage,
+              videoUrl: job.videoUrl ?? null,
+              videoFilePath: job.videoFilePath ?? null,
+              videoProviderUsed: job.videoProviderUsed ?? null,
+              uploadPublishId: job.uploadPublishId ?? null,
+              uploadRemoteStatus: job.uploadRemoteStatus ?? null,
+            };
+          }),
           events: parsed.events?.slice(0, 120) ?? defaults.events,
-          reminders: parsed.reminders?.length ? parsed.reminders : defaults.reminders,
+          reminders: (parsed.reminders?.length ? parsed.reminders : defaults.reminders).map((r) => {
+            if (r.id === 'rem-boot-1') return defaults.reminders[0];
+            if (r.id === 'rem-boot-2') return defaults.reminders[1];
+            return r;
+          }),
           chatHistory: parsed.chatHistory ?? {},
           metrics: parsed.metrics ?? createInitialMetrics(),
         };
@@ -71,13 +170,25 @@ class OfficeStore {
 
   public getPublicState(): OfficeRuntimeState {
     const cloned = structuredClone(this.state);
-    // Mask raw API keys when sending to frontend
-    if (cloned.config.geminiApiKey) {
-      cloned.config.geminiApiKey = '••••••••' + cloned.config.geminiApiKey.slice(-4);
-    }
-    if (cloned.config.anthropicApiKey) {
-      cloned.config.anthropicApiKey = '••••••••' + cloned.config.anthropicApiKey.slice(-4);
-    }
+    const maskSecret = (val?: string) => (val ? '••••••••' + val.slice(-4) : '');
+    // Mask raw API keys and OAuth tokens when sending to frontend
+    cloned.config.geminiApiKey = maskSecret(cloned.config.geminiApiKey);
+    cloned.config.anthropicApiKey = maskSecret(cloned.config.anthropicApiKey);
+    cloned.config.tiktokAccessToken = maskSecret(cloned.config.tiktokAccessToken);
+    cloned.flowAccounts = cloned.flowAccounts.map((acc) => ({
+      ...acc,
+      apiKey: acc.apiKey ? maskSecret(acc.apiKey) : undefined,
+    }));
+    cloned.uploadAccounts = cloned.uploadAccounts.map((acc) => ({
+      ...acc,
+      tiktokAccessToken: acc.tiktokAccessToken ? maskSecret(acc.tiktokAccessToken) : undefined,
+    }));
+    cloned.mcpServers = cloned.mcpServers.map((srv) => ({
+      ...srv,
+      env: srv.env
+        ? Object.fromEntries(Object.entries(srv.env).map(([k, v]) => [k, maskSecret(v)]))
+        : undefined,
+    }));
     return cloned;
   }
 
@@ -92,11 +203,12 @@ class OfficeStore {
   }
 
   public persistNow(stateToSave: OfficeRuntimeState = this.state) {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
     try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
-      }
-      fs.writeFileSync(STATE_FILE, JSON.stringify(stateToSave, null, 2), 'utf-8');
+      atomicWriteJsonSync(STATE_FILE, stateToSave);
     } catch (err) {
       console.error('[OfficeStore] Error saving state:', err);
     }
