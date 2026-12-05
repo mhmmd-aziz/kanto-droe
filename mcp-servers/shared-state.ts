@@ -52,13 +52,36 @@ export function writeOfficeState(state: OfficeRuntimeState) {
 }
 
 export async function notifyOfficeUi(payload: Record<string, unknown>) {
+  const port = Number(process.env.PORT || 3001);
   try {
-    await fetch('http://localhost:3001/api/webhooks/external', {
+    await fetch(`http://localhost:${port}/api/webhooks/external`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
   } catch {
     // Office UI server may not be running during standalone MCP calls
+  }
+}
+
+export async function reportJobProgress(params: {
+  jobId?: string;
+  percent: number;
+  label: string;
+}) {
+  const port = Number(process.env.PORT || 3001);
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 1800);
+  try {
+    await fetch(`http://localhost:${port}/api/webhooks/progress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+      body: JSON.stringify(params),
+    });
+  } catch {
+    // Non-blocking progress update
+  } finally {
+    clearTimeout(t);
   }
 }

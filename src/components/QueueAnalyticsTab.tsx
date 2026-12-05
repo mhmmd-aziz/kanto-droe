@@ -65,11 +65,11 @@ export const QueueAnalyticsTab: React.FC<QueueAnalyticsTabProps> = ({
                         {job.productName}
                       </div>
                       <div className="text-[11px] font-mono text-[#57544e] dark:text-[#a39e94]">
-                        {job.targetPlatform === 'tiktok' ? 'Lt.1 TikTok' : 'Lt.2 Shopee'} · {job.generationAttempts}x gen · {job.uploadDelaySec}s jitter
+                        {job.targetPlatform === 'tiktok' ? 'Lt.1 TikTok' : 'Lt.2 Shopee'} · {job.durationSec || 10}s · {job.generationAttempts}x gen · {job.uploadDelaySec}s jitter
                       </div>
                     </td>
                     <td className="px-3.5 py-2.5">
-                      <span className="inline-flex items-center gap-1.5 font-mono">
+                      <div className="flex items-center gap-1.5 font-mono">
                         {job.status === 'completed' ? (
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                         ) : job.status === 'failed' ? (
@@ -77,8 +77,16 @@ export const QueueAnalyticsTab: React.FC<QueueAnalyticsTabProps> = ({
                         ) : (
                           <Clock className="h-3.5 w-3.5 text-[#d94e28]" aria-hidden="true" />
                         )}
-                        {job.status}
-                      </span>
+                        <span>{job.status}</span>
+                        <span className="text-[11px] font-bold tabular-nums text-[#d94e28]">
+                          {job.progressPercent ?? (job.status === 'completed' ? 100 : 0)}%
+                        </span>
+                      </div>
+                      {job.progressStageLabel && job.status !== 'completed' && (
+                        <div className="mt-0.5 text-[11px] text-[#57544e] dark:text-[#a39e94] max-w-[200px] truncate">
+                          {job.progressStageLabel}
+                        </div>
+                      )}
                       {job.errorMessage && (
                         <div className="mt-0.5 text-[11px] text-rose-600 dark:text-rose-400 max-w-[200px] truncate" title={job.errorMessage}>
                           {job.errorMessage}

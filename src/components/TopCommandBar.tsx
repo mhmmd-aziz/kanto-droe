@@ -32,6 +32,14 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   onOpenMobileNav,
 }) => {
   const { metrics, config, isRunningBatch, isPaused } = state;
+  const activeJob =
+    state.jobs.find((j) => j.id === state.activeJobId) ?? state.jobs[0] ?? null;
+  const liveBatchPct =
+    state.batchProgressPercent ??
+    activeJob?.progressPercent ??
+    0;
+  const batchTotal = state.activeBatchTotal ?? 0;
+  const batchDone = state.activeBatchProcessed ?? 0;
   const connectedMcpCount = state.mcpServers.filter((s) => s.connected).length;
   const isRealMode =
     config.videoEngine !== 'simulation' || config.tiktokUploadEngine !== 'simulation';
@@ -77,7 +85,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
                 }`}
               >
                 {isRunningBatch
-                  ? 'OTOMATIS JALAN'
+                  ? `OTOMATIS JALAN · ${liveBatchPct}%${batchTotal > 1 ? ` (${Math.min(batchDone + 1, batchTotal)}/${batchTotal})` : ''}`
                   : isRealMode
                   ? 'MODE ASLI'
                   : 'SIMULASI'}
@@ -129,6 +137,9 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           <div className="text-[#57544e] dark:text-[#a39e94]">Video Hari Ini</div>
           <div className="font-mono font-semibold tabular-nums text-[#141413] dark:text-[#f4f2ed]">
             {metrics.videosCompleted} / {config.targetVideosPerDay}
+            {isRunningBatch && (
+              <span className="ml-2 text-[#d94e28]">{liveBatchPct}%</span>
+            )}
           </div>
         </div>
         {!isSimpleMode && (

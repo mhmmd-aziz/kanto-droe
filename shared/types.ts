@@ -222,6 +222,9 @@ export interface VideoJob {
   captionCanvas2?: string;
   yellowBasketStatus?: 'attached' | 'draft_pending' | 'skipped' | 'not_found';
   yellowBasketDetail?: string;
+  requireYellowBasket?: boolean;
+  progressPercent?: number;
+  progressStageLabel?: string;
   status: VideoJobStatus;
   currentAgent: AgentId | null;
   generationAttempts: number;
@@ -331,6 +334,8 @@ export interface OfficeConfig {
   sharedBrowserProfile: boolean;
   realTimeUploadDelay: boolean;
   fastUploadMode?: boolean;
+  requireYellowBasket?: boolean;
+  maxSavedUploadedVideos?: number;
   defaultModelImagePath?: string;
   defaultModelImageUrl?: string;
   defaultModelDescription?: string;
@@ -367,6 +372,10 @@ export interface OfficeRuntimeState {
   isPaused: boolean;
   activeJobId: string | null;
   activeBatchRemaining: number;
+  activeBatchTotal?: number;
+  activeBatchProcessed?: number;
+  batchProgressPercent?: number;
+  batchStatusLabel?: string;
   activeFloor: FloorId | null;
   config: OfficeConfig;
   agents: Record<AgentId, AgentConfig>;

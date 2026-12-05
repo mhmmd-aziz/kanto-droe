@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import type { OfficeRuntimeState } from '../shared/types';
 import { atomicWriteJsonSync } from '../mcp-servers/shared-state';
+import { detectSkillForProduct, extractDimensionsCm, normalizeDimensionsCm } from './skillDesigner';
+import { pruneStoredVideos } from './videoStorage';
 import {
   createDefaultOfficeState,
   createInitialMetrics,
@@ -42,6 +44,10 @@ class OfficeStore {
           isPaused: false,
           activeJobId: null,
           activeBatchRemaining: 0,
+          activeBatchTotal: 0,
+          activeBatchProcessed: 0,
+          batchProgressPercent: 0,
+          batchStatusLabel: '',
           activeFloor: null,
           config: {
             ...defaults.config,
@@ -57,6 +63,11 @@ class OfficeStore {
             preferredSkillType: parsed.config?.preferredSkillType || 'auto',
             autoResearchTikTok: parsed.config?.autoResearchTikTok ?? true,
             fastUploadMode: parsed.config?.fastUploadMode ?? true,
+            requireYellowBasket: parsed.config?.requireYellowBasket ?? true,
+            maxSavedUploadedVideos:
+              typeof parsed.config?.maxSavedUploadedVideos === 'number'
+                ? parsed.config.maxSavedUploadedVideos
+                : 5,
             uiExperienceMode: parsed.config?.uiExperienceMode || 'simple',
           },
           agents: {
@@ -89,10 +100,20 @@ class OfficeStore {
             return Array.from(map.values());
           })(),
           flowAccounts: parsed.flowAccounts?.length
-            ? parsed.flowAccounts.map((acc, idx) => ({
-                ...acc,
-                profileDir: acc.profileDir || `flow-0${idx + 1}`,
-              }))
+            ? parsed.flowAccounts.map((acc, idx) => {
+                const bumpedLimit = acc.dailyLimit <= 12 ? 100 : acc.dailyLimit;
+                const clearFalseCap =
+                  acc.status === 'insufficient_credits' &&
+                  acc.usedToday < bumpedLimit &&
+                  (!acc.lastError || acc.lastError === 'insufficient_credits' || acc.lastError.includes('Kuota harian'));
+                return {
+                  ...acc,
+                  dailyLimit: bumpedLimit,
+                  status: clearFalseCap ? 'active' : acc.status,
+                  lastError: clearFalseCap ? null : acc.lastError,
+                  profileDir: acc.profileDir || `flow-0${idx + 1}`,
+                };
+              })
             : defaults.flowAccounts,
           uploadAccounts: parsed.uploadAccounts?.length
             ? parsed.uploadAccounts.map((acc) => ({
@@ -110,10 +131,21 @@ class OfficeStore {
             : defaults.mcpServers,
           productCatalog: (() => {
             const base = (parsed.productCatalog?.length ? [...parsed.productCatalog] : [...defaults.productCatalog]).map(
-              (p) => ({
-                ...p,
-                researchSource: p.researchSource ?? ('sample' as const),
-              })
+              (p) => {
+                const normDim = normalizeDimensionsCm(
+                  p.dimensionsCm || extractDimensionsCm(`${p.productName} ${p.tiktokShowcaseTitle ?? ''} ${p.sellingPoints?.join(' ') ?? ''}`)
+                );
+                const enriched = {
+                  ...p,
+                  dimensionsCm: normDim,
+                  researchSource: p.researchSource ?? ('sample' as const),
+                };
+                const isFurn =
+                  detectSkillForProduct(enriched, enriched.researchSource === 'manual' ? enriched.skillType : 'auto') ===
+                  'prompt-affliate-furniture';
+                enriched.skillType = isFurn ? 'furniture' : 'bebas';
+                return enriched;
+              }
             );
             const existingIds = new Set(base.map((p) => p.id));
             const newFurniture = DEFAULT_PRODUCT_CATALOG.filter(
@@ -143,6 +175,16 @@ class OfficeStore {
               videoProviderUsed: job.videoProviderUsed ?? null,
               uploadPublishId: job.uploadPublishId ?? null,
               uploadRemoteStatus: job.uploadRemoteStatus ?? null,
+              progressPercent:
+                job.status === 'completed'
+                  ? 100
+                  : typeof job.progressPercent === 'number'
+                  ? job.progressPercent
+                  : 0,
+              progressStageLabel:
+                staleActive
+                  ? 'Terhenti saat server restart'
+                  : job.progressStageLabel ?? (job.status === 'completed' ? 'Selesai 100%' : undefined),
             };
           }),
           events: parsed.events?.slice(0, 120) ?? defaults.events,
@@ -154,6 +196,16 @@ class OfficeStore {
           chatHistory: parsed.chatHistory ?? {},
           metrics: parsed.metrics ?? createInitialMetrics(),
         };
+        const startupPrune = pruneStoredVideos(merged);
+        if (startupPrune.deletedFiles.length > 0) {
+          console.info(
+            `[VideoStorage] Hemat storage boot: hapus ${startupPrune.deletedFiles.length} file lama (${(
+              startupPrune.freedBytes /
+              (1024 * 1024)
+            ).toFixed(1)} MB dibebaskan, tersisa ${startupPrune.keptMp4Files.length} MP4).`
+          );
+          this.persistNow(merged);
+        }
         return merged;
       }
     } catch (err) {

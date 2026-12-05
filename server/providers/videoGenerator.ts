@@ -25,6 +25,30 @@ export class VideoGenerationError extends Error {
   }
 }
 
+export type VideoProgressCallback = (percent: number, label: string) => void;
+
+function readMp4DurationSec(buf: Buffer): number | null {
+  try {
+    const idx = buf.indexOf('mvhd');
+    if (idx === -1 || idx + 36 > buf.length) return null;
+    const version = buf[idx + 4];
+    let timescale = 0;
+    let duration = 0;
+    if (version === 0) {
+      timescale = buf.readUInt32BE(idx + 16);
+      duration = buf.readUInt32BE(idx + 20);
+    } else if (version === 1) {
+      timescale = buf.readUInt32BE(idx + 24);
+      duration = Number(buf.readBigUInt64BE(idx + 28));
+    }
+    if (!timescale || !Number.isFinite(duration) || duration <= 0) return null;
+    const sec = Number((duration / timescale).toFixed(1));
+    return sec > 0 && sec <= 300 ? sec : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface GeneratedVideoResult {
   filePath: string;
   publicUrl: string;
@@ -63,8 +87,15 @@ export async function generateViaVeoApi(params: {
   account: GoogleFlowAccount;
   config: OfficeConfig;
   isStopped: () => boolean;
+  onProgress?: VideoProgressCallback;
 }): Promise<GeneratedVideoResult> {
-  const { job, account, config, isStopped } = params;
+  const { job, account, config, isStopped, onProgress } = params;
+  const emitSub = (subPct: number, label: string) => {
+    if (!onProgress) return;
+    const clamped = Math.max(0, Math.min(100, subPct));
+    const jobPct = Math.round(31 + (clamped / 100) * 41);
+    onProgress(jobPct, label);
+  };
   const apiKey =
     (account.apiKey && !account.apiKey.startsWith('••••') ? account.apiKey : '') ||
     (config.geminiApiKey && !config.geminiApiKey.startsWith('••••') ? config.geminiApiKey : '');
@@ -82,6 +113,7 @@ export async function generateViaVeoApi(params: {
   const initUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
   )}:predictLongRunning`;
+  emitSub(12, `Mengirim render Veo (${model})...`);
 
   const initResp = await fetch(initUrl, {
     method: 'POST',
@@ -136,6 +168,8 @@ export async function generateViaVeoApi(params: {
     if (isStopped()) {
       throw new VideoGenerationError('generation_failed', 'Proses dihentikan oleh pengguna.');
     }
+    const estSub = Math.min(92, Math.round(25 + ((i + 1) / maxPolls) * 68));
+    emitSub(estSub, `Google Veo sedang merender video (${estSub}%)...`);
     await new Promise((r) => setTimeout(r, 5000));
 
     const pollResp = await fetch(pollUrl, {
@@ -202,11 +236,13 @@ export async function generateViaVeoApi(params: {
 
   const filePath = path.join(VIDEOS_DIR, `${job.id}.mp4`);
   fs.writeFileSync(filePath, buffer);
+  const measuredSec = readMp4DurationSec(buffer) ?? 8;
+  emitSub(100, `Video MP4 ${measuredSec}s selesai diunduh dari Veo API`);
 
   return {
     filePath,
     publicUrl: `/api/videos/${job.id}.mp4`,
-    durationSec: 8,
+    durationSec: measuredSec,
     providerLabel: `Google Veo API (${model})`,
     promptUsed: prompt,
   };
@@ -264,12 +300,21 @@ export async function generateViaFlowBrowser(params: {
   account: GoogleFlowAccount;
   config: OfficeConfig;
   isStopped: () => boolean;
+  onProgress?: VideoProgressCallback;
 }): Promise<GeneratedVideoResult> {
-  const { job, account, config, isStopped } = params;
+  const { job, account, config, isStopped, onProgress } = params;
   const profileId = resolveFlowProfileId(account, config);
   const videosDir = ensureVideosDir();
   const prompt = buildFlowVisualPrompt(job);
   const targetMp4Path = path.join(videosDir, `${job.id}.mp4`);
+  const targetDurationSec = Math.max(8, Math.min(15, Math.round(config.videoDurationSec || 10)));
+  const emitSub = (subPct: number, label: string) => {
+    if (!onProgress) return;
+    const clamped = Math.max(0, Math.min(100, subPct));
+    const jobPct = Math.round(31 + (clamped / 100) * 41);
+    onProgress(jobPct, label);
+  };
+  emitSub(5, `Membuka Google Flow (${account.label})...`);
 
   const modelPhoto = job.modelImagePath || config.defaultModelImagePath;
   const productPhoto = job.productImagePath;
@@ -373,7 +418,8 @@ export async function generateViaFlowBrowser(params: {
       }
     }
 
-    // 4. Open "Pemicu setelan" / Settings popover -> Video -> Bahan/Ingredients -> 9:16 -> 720p -> x1
+    // 4. Open "Pemicu setelan" / Settings popover -> Video -> Bahan/Ingredients -> 9:16 -> 720p -> x1 -> Durasi 10 dtk
+    emitSub(15, `Mengatur Flow: 9:16 · 720p · ${targetDurationSec} detik...`);
     await dismissCookieBanner(page);
     const settingsTrigger = page
       .locator('button[aria-label*="Pemicu setelan" i], button[aria-label*="Settings trigger" i]')
@@ -392,6 +438,33 @@ export async function generateViaFlowBrowser(params: {
       if (await videoRadio.isVisible().catch(() => false)) {
         await videoRadio.click().catch(() => { });
         await page.waitForTimeout(450);
+      }
+
+      // Ensure Omni 1.2 Flash (or duration-slider capable model) if duration slider isn't visible
+      await ensurePopoverOpen();
+      const sliderLoc = page
+        .locator(
+          'input[type="range"][aria-label*="Durasi" i], input[type="range"][aria-label*="Duration" i], [role="slider"][aria-label*="Durasi" i], [role="slider"][aria-label*="Duration" i]'
+        )
+        .first();
+      if (!(await sliderLoc.isVisible().catch(() => false))) {
+        const modelBtn = page
+          .locator('button[aria-label*="rangkaian model" i], button[aria-label*="select model" i]')
+          .first();
+        if (await modelBtn.isVisible().catch(() => false)) {
+          await modelBtn.click({ force: true }).catch(() => {});
+          await page.waitForTimeout(450);
+          const omniItem = page
+            .locator('[role="menuitem"], [role="option"], [role="menu"] button')
+            .filter({ hasText: /Omni\s*1\.2/i })
+            .first();
+          if (await omniItem.isVisible().catch(() => false)) {
+            await omniItem.click({ force: true }).catch(() => {});
+            await page.waitForTimeout(450);
+          } else {
+            await page.keyboard.press('Escape').catch(() => {});
+          }
+        }
       }
 
       if (filesToAttach.length > 0) {
@@ -428,12 +501,47 @@ export async function generateViaFlowBrowser(params: {
         await page.waitForTimeout(350);
       }
 
+      // Set Durasi slider cleanly to targetDurationSec (e.g. 10 dtk)
+      await ensurePopoverOpen();
+      if (await sliderLoc.isVisible().catch(() => false)) {
+        const readTriggerDurSec = async (): Promise<number | null> => {
+          const trigTxt = ((await settingsTrigger.textContent().catch(() => '')) || '').replace(/\s+/g, ' ');
+          const m = trigTxt.match(/(\d+)\s*(?:dtk|sec|s)\b/i);
+          if (m) return Number(m[1]);
+          const popTxt = await page
+            .evaluate(() => {
+              const all = Array.from(document.querySelectorAll('div, span'));
+              for (const el of all) {
+                const t = (el.textContent || '').trim();
+                if (/^\d{1,2}\s*(?:dtk|sec|s)$/i.test(t)) return t;
+              }
+              return '';
+            })
+            .catch(() => '');
+          const m2 = popTxt.match(/(\d+)/);
+          return m2 ? Number(m2[1]) : null;
+        };
+
+        for (let step = 0; step < 12; step++) {
+          const cur = await readTriggerDurSec();
+          if (cur === targetDurationSec) break;
+          await sliderLoc.focus().catch(() => {});
+          if (cur !== null && cur > targetDurationSec) {
+            await page.keyboard.press('ArrowLeft').catch(() => {});
+          } else {
+            await page.keyboard.press('ArrowRight').catch(() => {});
+          }
+          await page.waitForTimeout(240);
+        }
+      }
+
       await page.keyboard.press('Escape').catch(() => { });
       await page.waitForTimeout(500);
     }
 
     // 5. Upload Foto Model (Cewek) + Foto Produk via "+" -> "Upload media", wait 100%, and click "Tambahkan ke perintah"
     if (filesToAttach.length > 0) {
+      emitSub(26, 'Mengunggah Foto Model & Produk ke Google Flow...');
       const addIngredientBtn = page
         .locator(
           'button[aria-label*="Tambahkan bahan" i], button[aria-label*="Add ingredient" i], button[aria-label*="Add media" i]'
@@ -535,6 +643,7 @@ export async function generateViaFlowBrowser(params: {
     await page.waitForTimeout(700);
 
     // 7. Submit prompt ("Mulai pembuatan" / arrow_forward / Generate)
+    emitSub(38, `Mengirim prompt ${targetDurationSec}s ke Google Flow...`);
     await dismissCookieBanner(page);
     const generateBtn = page
       .locator(
@@ -551,7 +660,7 @@ export async function generateViaFlowBrowser(params: {
       });
     }
 
-    // Snapshot existing video srcs (empty on new project)
+    // Snapshot existing video srcs and thumbnail card srcs before submitting
     const initialSrcs = new Set(
       await page
         .evaluate(() =>
@@ -561,13 +670,45 @@ export async function generateViaFlowBrowser(params: {
         )
         .catch(() => [] as string[])
     );
+    const initialThumbSrcs = new Set(
+      await page
+        .evaluate(() =>
+          Array.from(document.querySelectorAll('img[alt*="Thumbnail video" i], img[alt*="Generated video" i]'))
+            .map((img) => (img as HTMLImageElement).src || '')
+            .filter(Boolean)
+        )
+        .catch(() => [] as string[])
+    );
 
-    // 8. Wait up to 4 minutes for generated MP4 response, new <video src>, or Download/Unduh button
-    const deadline = Date.now() + 240_000;
+    // 8. Wait up to 5 minutes for generated MP4 response, new video grid card, new <video src>, or Download button
+    const renderStart = Date.now();
+    const deadline = renderStart + 300_000;
+    let cardDownloadAttempts = 0;
     while (Date.now() < deadline) {
       if (isStopped()) {
         throw new VideoGenerationError('generation_failed', 'Proses dihentikan oleh pengguna.');
       }
+
+      const elapsedMs = Date.now() - renderStart;
+      const domPct = await page
+        .evaluate(() => {
+          const nodes = Array.from(document.querySelectorAll('[role="progressbar"], [class*="progress"], span, div'));
+          for (const el of nodes) {
+            const t = (el.textContent || '').trim();
+            if (/^([1-9]\d?)%$/.test(t)) return Number(t.slice(0, -1));
+          }
+          return null;
+        })
+        .catch(() => null);
+      const renderSub =
+        domPct !== null && domPct > 0 && domPct < 100
+          ? Math.round(40 + domPct * 0.54)
+          : Math.min(92, Math.round(40 + (1 - Math.exp(-elapsedMs / 55_000)) * 52));
+      const elapsedSec = Math.round(elapsedMs / 1000);
+      emitSub(
+        renderSub,
+        `Google Flow merender video ${targetDurationSec}s (${domPct !== null ? `Flow ${domPct}%` : `${elapsedSec}d`})...`
+      );
 
       const midGate = await detectAuthOrCaptchaGate(page);
       if (midGate.gated) {
@@ -610,10 +751,12 @@ export async function generateViaFlowBrowser(params: {
 
       if (capture.buffer && capture.buffer.length > 50_000) {
         fs.writeFileSync(targetMp4Path, capture.buffer);
+        const measuredSec = readMp4DurationSec(capture.buffer) ?? targetDurationSec;
+        emitSub(100, `Video MP4 ${measuredSec}s selesai diunduh dari Google Flow`);
         return {
           filePath: targetMp4Path,
           publicUrl: `/api/videos/${job.id}.mp4`,
-          durationSec: 10,
+          durationSec: measuredSec,
           providerLabel: `Google Flow Browser (${account.label})`,
           promptUsed: prompt,
         };
@@ -640,10 +783,12 @@ export async function generateViaFlowBrowser(params: {
             const buf = await dl.body();
             if (buf.length > 50_000) {
               fs.writeFileSync(targetMp4Path, buf);
+              const measuredSec = readMp4DurationSec(buf) ?? targetDurationSec;
+              emitSub(100, `Video MP4 ${measuredSec}s selesai diunduh dari Google Flow`);
               return {
                 filePath: targetMp4Path,
                 publicUrl: `/api/videos/${job.id}.mp4`,
-                durationSec: 10,
+                durationSec: measuredSec,
                 providerLabel: `Google Flow Browser (${account.label})`,
                 promptUsed: prompt,
               };
@@ -658,16 +803,117 @@ export async function generateViaFlowBrowser(params: {
             }, newVideoSrc)
             .catch(() => null);
           if (blobBytes && blobBytes.length > 50_000) {
-            fs.writeFileSync(targetMp4Path, Buffer.from(blobBytes));
+            const buf = Buffer.from(blobBytes);
+            fs.writeFileSync(targetMp4Path, buf);
+            const measuredSec = readMp4DurationSec(buf) ?? targetDurationSec;
+            emitSub(100, `Video MP4 ${measuredSec}s selesai diunduh dari Google Flow`);
             return {
               filePath: targetMp4Path,
               publicUrl: `/api/videos/${job.id}.mp4`,
-              durationSec: 10,
+              durationSec: measuredSec,
               providerLabel: `Google Flow Browser (${account.label})`,
               promptUsed: prompt,
             };
           }
         }
+      }
+
+      // 8B. Detect new generated video thumbnail card in Google Flow ("Semua media" grid -> Opsi lainnya -> Download -> 720p)
+      const newVideoCard = await page
+        .evaluate((knownThumbs) => {
+          const imgs = Array.from(document.querySelectorAll('img[alt*="Thumbnail video" i], img[alt*="Generated video" i]'));
+          for (const img of imgs) {
+            const el = img as HTMLImageElement;
+            const src = el.src || '';
+            if (!src || knownThumbs.includes(src)) continue;
+            if (!el.complete || el.naturalWidth <= 0) continue;
+            el.scrollIntoView({ block: 'center', inline: 'nearest' });
+            const ir = el.getBoundingClientRect();
+            if (ir.width < 40 || ir.height < 40) continue;
+
+            let p: HTMLElement | null = el.parentElement;
+            let moreRect: { left: number; top: number; width: number; height: number } | null = null;
+            let cardText = '';
+            for (let d = 0; d < 6 && p; d++) {
+              const mb = p.querySelector('button[aria-label*="Opsi lainnya" i], button[aria-label*="More options" i]') as HTMLElement | null;
+              if (mb) {
+                const mr = mb.getBoundingClientRect();
+                moreRect = { left: mr.left, top: mr.top, width: mr.width, height: mr.height };
+                cardText = (p.innerText || '').toLowerCase();
+                break;
+              }
+              p = p.parentElement;
+            }
+            if (!moreRect || /\b\d{1,3}%|membuat|generating|queue|antre/i.test(cardText)) continue;
+            return {
+              src,
+              ir: { left: ir.left, top: ir.top, width: ir.width, height: ir.height },
+              moreRect,
+            };
+          }
+          return null;
+        }, Array.from(initialThumbSrcs))
+        .catch(() => null);
+
+      if (newVideoCard) {
+        emitSub(95, `Video ${targetDurationSec}s selesai di Flow, mengunduh MP4 720p...`);
+        await page.waitForTimeout(900);
+
+        if (newVideoCard.moreRect && cardDownloadAttempts < 3) {
+          cardDownloadAttempts += 1;
+          const ir = newVideoCard.ir;
+          const mr = newVideoCard.moreRect;
+          await page.mouse.move(ir.left + ir.width / 2, ir.top + ir.height / 2);
+          await page.waitForTimeout(450);
+          await page.mouse.click(mr.left + mr.width / 2, mr.top + mr.height / 2);
+          await page.waitForTimeout(700);
+
+          const dlPromise = page.waitForEvent('download', { timeout: 35000 }).catch(() => null);
+          const dlMenu = page
+            .locator('[role="menuitem"]:has-text("Download"), [role="menuitem"]:has-text("Unduh")')
+            .first();
+          if (await dlMenu.isVisible().catch(() => false)) {
+            await dlMenu.hover().catch(() => {});
+            await page.waitForTimeout(550);
+            const res720Menu = page
+              .locator(
+                '[role="menuitem"]:has-text("720p"), [role="menuitem"]:has-text("Ukuran asli"), [role="menuitem"]:has-text("Original size")'
+              )
+              .first();
+            const hasSubmenu = await res720Menu
+              .waitFor({ state: 'visible', timeout: 2200 })
+              .then(() => true, () => false);
+            if (hasSubmenu) {
+              await res720Menu.click({ force: true }).catch(() => {});
+            } else {
+              await dlMenu.click({ force: true }).catch(() => {});
+            }
+
+            const download = await dlPromise;
+            if (download) {
+              await download.saveAs(targetMp4Path);
+              if (fs.existsSync(targetMp4Path) && fs.statSync(targetMp4Path).size > 30_000) {
+                const buf = fs.readFileSync(targetMp4Path);
+                const measuredSec = readMp4DurationSec(buf) ?? targetDurationSec;
+                emitSub(100, `Video MP4 ${measuredSec}s selesai diunduh dari Google Flow`);
+                return {
+                  filePath: targetMp4Path,
+                  publicUrl: `/api/videos/${job.id}.mp4`,
+                  durationSec: measuredSec,
+                  providerLabel: `Google Flow Browser (${account.label})`,
+                  promptUsed: prompt,
+                };
+              }
+            }
+          }
+          await page.keyboard.press('Escape').catch(() => {});
+          await page.waitForTimeout(300);
+        }
+
+        // Secondary card extraction: double-click card to mount <video src="...=mm,22,15">
+        const ir = newVideoCard.ir;
+        await page.mouse.dblclick(ir.left + ir.width / 2, ir.top + ir.height / 2);
+        await page.waitForTimeout(1800);
       }
 
       const downloadBtn = page
@@ -682,10 +928,13 @@ export async function generateViaFlowBrowser(params: {
         if (download) {
           await download.saveAs(targetMp4Path);
           if (fs.existsSync(targetMp4Path) && fs.statSync(targetMp4Path).size > 10_000) {
+            const buf = fs.readFileSync(targetMp4Path);
+            const measuredSec = readMp4DurationSec(buf) ?? targetDurationSec;
+            emitSub(100, `Video MP4 ${measuredSec}s selesai diunduh dari Google Flow`);
             return {
               filePath: targetMp4Path,
               publicUrl: `/api/videos/${job.id}.mp4`,
-              durationSec: 10,
+              durationSec: measuredSec,
               providerLabel: `Google Flow Browser (${account.label})`,
               promptUsed: prompt,
             };
@@ -700,7 +949,7 @@ export async function generateViaFlowBrowser(params: {
     await page.screenshot({ path: timeoutShot }).catch(() => { });
     throw new VideoGenerationError(
       'generation_failed',
-      `Timeout 4 menit menunggu video MP4 dari Google Flow (${account.label}). Screenshot disimpan ke ${path.basename(
+      `Timeout 5 menit menunggu video MP4 dari Google Flow (${account.label}). Screenshot disimpan ke ${path.basename(
         timeoutShot
       )}.`
     );
@@ -712,6 +961,7 @@ export async function generateRealVideo(params: {
   account: GoogleFlowAccount;
   config: OfficeConfig;
   isStopped: () => boolean;
+  onProgress?: VideoProgressCallback;
 }): Promise<GeneratedVideoResult> {
   const { config } = params;
   if (config.videoEngine === 'google_veo_api') {

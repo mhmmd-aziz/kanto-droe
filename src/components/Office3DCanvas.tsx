@@ -1555,6 +1555,11 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
     0
   );
   const latestCompletedJob = state.jobs.find((j) => j.status === 'completed');
+  const activeJob =
+    state.jobs.find((j) => j.id === state.activeJobId) ??
+    (state.isRunningBatch ? state.jobs[0] : undefined);
+  const liveJobPct = activeJob?.progressPercent ?? 0;
+  const liveBatchPct = state.batchProgressPercent ?? liveJobPct;
   const activeReminders = state.reminders.filter((r) => !r.dismissed);
 
   return (
@@ -1604,6 +1609,11 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
                     <span className="text-[11px] font-semibold whitespace-nowrap">
                       {meta.shortName}
                     </span>
+                    {isWorking && activeJob && typeof activeJob.progressPercent === 'number' && (
+                      <span className="rounded bg-[#d94e28] px-1 py-0.2 text-[9px] font-mono font-bold tabular-nums text-white">
+                        {activeJob.progressPercent}%
+                      </span>
+                    )}
                   </div>
                   {isWorking && (
                     <div className="mt-0.5 truncate max-w-[130px] text-[10px] text-[#57544e] dark:text-[#a39e94]">
@@ -1720,7 +1730,7 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
         </button>
       </div>
 
-      {/* Bottom Operational Strip + Chat Trigger + Video Result */}
+      {/* Bottom Operational Strip + Live Progress % + Chat Trigger + Video Result */}
       <div className="absolute bottom-3 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg border border-[#e2ddd3] bg-white p-1.5 shadow-sm dark:border-[#2d2a26] dark:bg-[#191816]">
           <span className="px-1.5 text-xs font-semibold text-[#57544e] dark:text-[#a39e94]">
@@ -1730,6 +1740,16 @@ export const Office3DCanvas: React.FC<Office3DCanvasProps> = ({
               ? 'Aktif: Lt.2 Shopee'
               : '8 Pekerja Siap'}
           </span>
+          {state.isRunningBatch && (
+            <span className="inline-flex items-center gap-1 rounded bg-[#d94e28] px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums text-white">
+              {liveBatchPct}%
+              {(state.activeBatchTotal ?? 0) > 1 && (
+                <span className="opacity-90">
+                  ({Math.min((state.activeBatchProcessed ?? 0) + 1, state.activeBatchTotal ?? 1)}/{state.activeBatchTotal})
+                </span>
+              )}
+            </span>
+          )}
           {(['analisis', 'editor', 'upload', 'manajer'] as AgentId[]).map((id) => {
             const ag = state.agents[id];
             const active = ag.status !== 'idle';

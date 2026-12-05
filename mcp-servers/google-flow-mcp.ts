@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import * as z from 'zod/v4';
-import { notifyOfficeUi, readOfficeState, writeOfficeState } from './shared-state';
+import { notifyOfficeUi, readOfficeState, reportJobProgress, writeOfficeState } from './shared-state';
 import { generateRealVideo, VideoGenerationError } from '../server/providers/videoGenerator';
 import type { OfficeConfig, VideoJob } from '../shared/types';
 
@@ -49,6 +49,7 @@ server.registerTool(
       dimensionsCm: z.string().optional(),
       videoEngine: z.enum(['simulation', 'google_veo_api', 'google_flow_browser']).optional(),
       veoModel: z.string().optional(),
+      videoDurationSec: z.number().optional(),
       sharedBrowserProfile: z.boolean().optional(),
       geminiApiKey: z.string().optional(),
       defaultModelImagePath: z.string().optional(),
@@ -67,6 +68,7 @@ server.registerTool(
     dimensionsCm,
     videoEngine,
     veoModel,
+    videoDurationSec,
     sharedBrowserProfile,
     geminiApiKey,
     defaultModelImagePath,
@@ -78,6 +80,7 @@ server.registerTool(
       ...state.config,
       videoEngine: videoEngine ?? state.config.videoEngine,
       veoModel: (veoModel as OfficeConfig['veoModel']) || state.config.veoModel,
+      videoDurationSec: videoDurationSec ?? state.config.videoDurationSec ?? 10,
       sharedBrowserProfile: sharedBrowserProfile ?? state.config.sharedBrowserProfile,
       geminiApiKey: geminiApiKey || state.config.geminiApiKey,
       defaultModelImagePath: defaultModelImagePath || state.config.defaultModelImagePath,
@@ -154,7 +157,7 @@ server.registerTool(
         flowAccountUsed: active.label,
         uploadAccountUsed: null,
         uploadDelaySec: 0,
-        durationSec: 8,
+        durationSec: effectiveConfig.videoDurationSec || 10,
         videoUrl: null,
         videoFilePath: null,
         videoProviderUsed: null,
@@ -186,6 +189,9 @@ server.registerTool(
           account: active,
           config: effectiveConfig,
           isStopped: () => false,
+          onProgress: (percent, label) => {
+            void reportJobProgress({ jobId: targetJobId, percent, label });
+          },
         });
         videoFilePath = res.filePath;
         videoUrl = res.publicUrl;

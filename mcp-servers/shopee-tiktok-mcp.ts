@@ -4,7 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import * as z from 'zod/v4';
 import { notifyOfficeUi, readOfficeState } from './shared-state';
-import { detectSkillForProduct } from '../server/skillDesigner';
+import { detectSkillForProduct, extractDimensionsCm, normalizeDimensionsCm } from '../server/skillDesigner';
 import {
   researchRealTikTokProducts,
   TiktokResearchError,
@@ -31,11 +31,6 @@ function extractMetaTag(html: string, key: string): string | null {
   );
   const m = html.match(rx) || html.match(rxRev);
   return m?.[1]?.trim() || null;
-}
-
-function extractDimensionsCm(text: string): string | undefined {
-  const m = text.match(/(\d+(?:[.,]\d+)?\s*[x×]\s*\d+(?:[.,]\d+)?(?:\s*[x×]\s*\d+(?:[.,]\d+)?)?\s*cm)/i);
-  return m?.[1]?.replace(/\s+/g, ' ').trim();
 }
 
 async function fetchTikTokUrlMetadata(url: string): Promise<{
@@ -184,6 +179,7 @@ server.registerTool(
     inputSchema: {
       productId: z.string().optional(),
       productName: z.string(),
+      tiktokShowcaseTitle: z.string().optional(),
       category: z.string().optional(),
       productUrl: z.string().optional(),
       dimensionsCm: z.string().optional(),
@@ -198,8 +194,11 @@ server.registerTool(
     let resolvedName = args.productName;
     let resolvedCategory = args.category || 'Affiliate TikTok';
     let resolvedPrice = args.priceIdr || 99000;
-    let resolvedDimensions = args.dimensionsCm || extractDimensionsCm(args.productName);
     const resolvedPoints = [...(args.sellingPoints || [])];
+    let resolvedDimensions = normalizeDimensionsCm(
+      args.dimensionsCm ||
+        extractDimensionsCm(`${args.productName} ${args.tiktokShowcaseTitle ?? ''} ${resolvedPoints.join(' ')}`)
+    );
     let scrapedUrlMeta: Awaited<ReturnType<typeof fetchTikTokUrlMetadata>> = {};
 
     if (args.productUrl && /^https?:\/\//i.test(args.productUrl.trim())) {
@@ -211,7 +210,7 @@ server.registerTool(
         resolvedPrice = scrapedUrlMeta.priceIdr;
       }
       if (scrapedUrlMeta.dimensionsCm && !resolvedDimensions) {
-        resolvedDimensions = scrapedUrlMeta.dimensionsCm;
+        resolvedDimensions = normalizeDimensionsCm(scrapedUrlMeta.dimensionsCm);
       }
       if (scrapedUrlMeta.description) {
         resolvedPoints.unshift(scrapedUrlMeta.description.slice(0, 75));
@@ -221,6 +220,7 @@ server.registerTool(
     const tempProduct: ProductSeed = {
       id: args.productId || 'temp',
       productName: resolvedName,
+      tiktokShowcaseTitle: args.tiktokShowcaseTitle,
       category: resolvedCategory,
       sourcePlatform: 'tiktok',
       priceIdr: resolvedPrice,
@@ -236,6 +236,9 @@ server.registerTool(
       args.skillType ?? state.config.preferredSkillType ?? 'auto'
     );
     const isFurniture = recommendedSkill === 'prompt-affliate-furniture';
+    if (isFurniture && resolvedDimensions && !resolvedPoints.some((pt) => /\bcm\b/i.test(pt))) {
+      resolvedPoints.unshift(`Ukuran detail ${resolvedDimensions}`);
+    }
 
     const analysis = {
       ok: true,
@@ -243,8 +246,8 @@ server.registerTool(
       productName: resolvedName,
       category: isFurniture && !args.category ? 'Furniture & Perlengkapan Rumah' : resolvedCategory,
       priceIdr: resolvedPrice,
-      dimensionsCm: resolvedDimensions || (isFurniture ? 'Standar ruangan minimalis' : undefined),
-      sellingPoints: tempProduct.sellingPoints.slice(0, 4),
+      dimensionsCm: resolvedDimensions,
+      sellingPoints: (resolvedPoints.length ? resolvedPoints : tempProduct.sellingPoints).slice(0, 4),
       recommendedSkill,
       tiktokProductQuery: resolvedName.split(/\s+/).slice(0, 4).join(' '),
       downloadedProductImagePath:
@@ -269,7 +272,7 @@ server.registerTool(
       'Riset produk REAL langsung dari TikTok (Etalase Studio, Affiliate Marketplace, Pencarian Viral & Creative Center ID), unduh foto produk asli, dan nilai potensi lakunya.',
     inputSchema: {
       niche: z.string().optional(),
-      limit: z.number().int().min(1).max(12).default(6),
+      limit: z.number().int().min(1).max(25).default(6),
       skipNotify: z.boolean().optional().default(false),
     },
   },

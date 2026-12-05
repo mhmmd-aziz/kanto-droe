@@ -20,6 +20,8 @@ export class TiktokUploadError extends Error {
   }
 }
 
+export type UploadProgressCallback = (percent: number, label: string) => void;
+
 export interface TiktokUploadResult {
   publishId: string;
   remoteStatus: string;
@@ -42,8 +44,10 @@ export async function uploadViaTikTokOpenApi(params: {
   job: VideoJob;
   account: UploadAccount;
   config: OfficeConfig;
+  onProgress?: UploadProgressCallback;
 }): Promise<TiktokUploadResult> {
-  const { job, account, config } = params;
+  const { job, account, config, onProgress } = params;
+  onProgress?.(78, `Menginisiasi TikTok Open API (${account.handle})...`);
   const mp4Path = job.videoFilePath;
   if (!mp4Path || !fs.existsSync(mp4Path)) {
     throw new TiktokUploadError('missing_video_file', 'File MP4 video belum tersedia di disk.');
@@ -307,8 +311,9 @@ export async function uploadViaTikTokStudioBrowser(params: {
   job: VideoJob;
   account: UploadAccount;
   config: OfficeConfig;
+  onProgress?: UploadProgressCallback;
 }): Promise<TiktokUploadResult> {
-  const { job, account, config } = params;
+  const { job, account, config, onProgress } = params;
   const mp4Path = job.videoFilePath;
   if (!mp4Path || !fs.existsSync(mp4Path)) {
     throw new TiktokUploadError('missing_video_file', 'File MP4 video belum tersedia di disk.');
@@ -317,6 +322,7 @@ export async function uploadViaTikTokStudioBrowser(params: {
   const profileId = resolveTiktokProfileId(account, config);
   const publishMode = account.publishMode || config.tiktokPublishMode || 'draft';
   const caption = buildCaptionText(job);
+  onProgress?.(76, `Membuka TikTok Studio (${account.handle})...`);
 
   return withPersistentBrowser(profileId, async (_context, page) => {
     await page.goto('https://www.tiktok.com/tiktokstudio/upload?from=webapp', {
@@ -349,6 +355,7 @@ export async function uploadViaTikTokStudioBrowser(params: {
       );
     }
 
+    onProgress?.(80, `Mengunggah MP4 ke TikTok Studio (${account.handle})...`);
     await fileInput.setInputFiles(mp4Path);
 
     // Wait for upload processing and caption editor to become visible
@@ -373,6 +380,7 @@ export async function uploadViaTikTokStudioBrowser(params: {
     }
 
     // Dismiss TikTok Studio overlay tips (TUXModal / react-joyride) BEFORE interacting with caption editor
+    onProgress?.(84, 'Mengisi judul, caption & 5 hashtag TikTok...');
     await dismissTikTokStudioOverlays(page);
 
     await safeTikTokClick(page, captionEditor);
@@ -427,6 +435,7 @@ export async function uploadViaTikTokStudioBrowser(params: {
             await page.waitForTimeout(1200);
 
             // Step 1: Dialog "Add link | Link type | Products | Cancel | Next" -> click Next
+            onProgress?.(88, `Mencari produk di Keranjang Kuning (${job.productName})...`);
             const step1NextBtn = page
               .locator(
                 '[role="dialog"]:has-text("Link type") button:has-text("Next"), .TUXModal:has-text("Link type") button:has-text("Next"), [role="dialog"]:has-text("Products") button:has-text("Next"), .TUXModal:has-text("Products") button:has-text("Next")'
@@ -561,6 +570,7 @@ export async function uploadViaTikTokStudioBrowser(params: {
                 if (!stillOpen) {
                   yellowBasketStatus = 'attached';
                   yellowBasketDetail = `Keranjang kuning tertaut (${selectedLabel}).`;
+                  onProgress?.(92, `Keranjang kuning tertaut (${selectedLabel})`);
                 }
               }
             }
@@ -583,8 +593,13 @@ export async function uploadViaTikTokStudioBrowser(params: {
       }
     }
 
-    // Strict safety guard: never upload/post a plain video without Keranjang Kuning when locked to a Showcase product or in publish mode
-    if (yellowBasketStatus !== 'attached' && (publishMode === 'publish' || Boolean(lockedId))) {
+    // Strict safety guard: never upload/post a plain video without Keranjang Kuning when required, locked to Showcase, or in publish mode
+    const mustHaveYellowBasket =
+      publishMode === 'publish' ||
+      Boolean(lockedId) ||
+      Boolean(job.requireYellowBasket) ||
+      config.requireYellowBasket !== false;
+    if (yellowBasketStatus !== 'attached' && mustHaveYellowBasket) {
       const shot = path.join(path.dirname(mp4Path), `${job.id}-tiktok-no-basket.png`);
       await page.screenshot({ path: shot }).catch(() => {});
       throw new TiktokUploadError(
@@ -592,6 +607,8 @@ export async function uploadViaTikTokStudioBrowser(params: {
         `${yellowBasketDetail} Upload dihentikan otomatis sebelum posting agar video tidak terbit tanpa keranjang kuning (screenshot: ${path.basename(shot)}).`
       );
     }
+
+    onProgress?.(94, publishMode === 'draft' ? 'Menyimpan ke Draft TikTok...' : 'Memposting video + keranjang ke TikTok...');
 
     // Wait until upload finishes (Post or Save draft button enabled)
     if (publishMode === 'draft') {
@@ -673,6 +690,7 @@ export async function uploadRealToTikTok(params: {
   job: VideoJob;
   account: UploadAccount;
   config: OfficeConfig;
+  onProgress?: UploadProgressCallback;
 }): Promise<TiktokUploadResult> {
   if (params.config.tiktokUploadEngine === 'tiktok_open_api') {
     return uploadViaTikTokOpenApi(params);

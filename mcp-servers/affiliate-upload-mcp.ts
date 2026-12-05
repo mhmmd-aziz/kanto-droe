@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import * as z from 'zod/v4';
-import { notifyOfficeUi, readOfficeState, writeOfficeState } from './shared-state';
+import { notifyOfficeUi, readOfficeState, reportJobProgress, writeOfficeState } from './shared-state';
 import { uploadRealToTikTok, TiktokUploadError } from '../server/providers/tiktokUploader';
 import type { OfficeConfig, VideoJob } from '../shared/types';
 
@@ -68,6 +68,7 @@ server.registerTool(
       tiktokProductId: z.string().optional(),
       tiktokShowcaseTitle: z.string().optional(),
       tiktokProductQuery: z.string().optional(),
+      requireYellowBasket: z.boolean().optional(),
       hashtags: z.array(z.string()).optional(),
       caption: z.string(),
       tiktokUploadEngine: z.enum(['simulation', 'tiktok_open_api', 'tiktok_studio_browser']).optional(),
@@ -88,6 +89,7 @@ server.registerTool(
     tiktokProductId,
     tiktokShowcaseTitle,
     tiktokProductQuery,
+    requireYellowBasket,
     hashtags,
     caption,
     tiktokUploadEngine,
@@ -105,6 +107,7 @@ server.registerTool(
       tiktokPrivacyLevel: tiktokPrivacyLevel ?? state.config.tiktokPrivacyLevel,
       tiktokAccessToken: tiktokAccessToken || state.config.tiktokAccessToken,
       sharedBrowserProfile: sharedBrowserProfile ?? state.config.sharedBrowserProfile,
+      requireYellowBasket: requireYellowBasket ?? state.config.requireYellowBasket,
     };
     const candidate =
       (accountId
@@ -163,6 +166,7 @@ server.registerTool(
         tiktokProductId,
         tiktokShowcaseTitle,
         tiktokProductQuery: tiktokProductQuery || productName,
+        requireYellowBasket: effectiveConfig.requireYellowBasket,
         videoTitle,
         status: 'uploading',
         currentAgent: 'upload',
@@ -192,6 +196,9 @@ server.registerTool(
           job: syntheticJob,
           account: candidate,
           config: effectiveConfig,
+          onProgress: (percent, label) => {
+            void reportJobProgress({ jobId: videoAssetId, percent, label });
+          },
         });
         publishId = upRes.publishId;
         remoteStatus = upRes.remoteStatus;

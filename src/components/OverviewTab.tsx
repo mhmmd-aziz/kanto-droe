@@ -24,6 +24,7 @@ import {
   ShoppingBag,
   Sparkles,
   Square,
+  Trash2,
   UserCheck,
 } from 'lucide-react';
 
@@ -110,10 +111,45 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   const [readiness, setReadiness] = useState<ReadinessLite | null>(null);
   const [loginFeedback, setLoginFeedback] = useState<string | null>(null);
   const [loggingOutKind, setLoggingOutKind] = useState<'flow' | 'tiktok' | null>(null);
+  const [storageStats, setStorageStats] = useState<{
+    mp4Count: number;
+    pngCount: number;
+    totalBytes: number;
+    maxSavedUploadedVideos: number;
+  } | null>(null);
+  const [pruningStorage, setPruningStorage] = useState(false);
+  const [storageFeedback, setStorageFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     setModelDesc(state.config.defaultModelDescription ?? '');
   }, [state.config.defaultModelDescription]);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest<{
+      ok: boolean;
+      mp4Count: number;
+      pngCount: number;
+      totalBytes: number;
+      maxSavedUploadedVideos: number;
+    }>('/api/videos/storage')
+      .then((res) => {
+        if (!cancelled) {
+          setStorageStats({
+            mp4Count: res.mp4Count,
+            pngCount: res.pngCount,
+            totalBytes: res.totalBytes,
+            maxSavedUploadedVideos: res.maxSavedUploadedVideos,
+          });
+        }
+      })
+      .catch(() => {
+        // ignore transient errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [state.jobs.length, state.metrics.videosCompleted, state.config.maxSavedUploadedVideos]);
 
   const readFileAsDataUrl = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -250,6 +286,105 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       method: 'PATCH',
       body: JSON.stringify({ fastUploadMode: fast }),
     });
+  };
+
+  const handleSetMaxSavedVideos = async (maxKeep: number) => {
+    setPruningStorage(true);
+    setStorageFeedback(null);
+    try {
+      const res = await apiRequest<{
+        deletedFiles: string[];
+        freedBytes: number;
+        mp4Count: number;
+        pngCount: number;
+        totalBytes: number;
+        maxSavedUploadedVideos: number;
+      }>('/api/videos/prune', {
+        method: 'POST',
+        body: JSON.stringify({ maxKeep, clearScreenshots: false, keepConfigLimit: false }),
+      });
+      setStorageStats({
+        mp4Count: res.mp4Count,
+        pngCount: res.pngCount,
+        totalBytes: res.totalBytes,
+        maxSavedUploadedVideos: res.maxSavedUploadedVideos,
+      });
+      const freedMb = (res.freedBytes / (1024 * 1024)).toFixed(1);
+      const remMb = (res.totalBytes / (1024 * 1024)).toFixed(1);
+      const ruleText = maxKeep === 0 ? 'Hapus Langsung' : `Maks ${maxKeep} MP4`;
+      setStorageFeedback(
+        res.deletedFiles.length > 0
+          ? `Aturan diset ke ${ruleText}. Dihapus ${res.deletedFiles.length} file (${freedMb} MB), tersisa ${res.mp4Count} MP4 (${remMb} MB) di disk.`
+          : `Aturan diset ke ${ruleText}. Saat ini tersisa ${res.mp4Count} MP4 (${remMb} MB) di disk.`
+      );
+    } finally {
+      setPruningStorage(false);
+    }
+  };
+
+  const handlePruneVideosNow = async () => {
+    setPruningStorage(true);
+    setStorageFeedback(null);
+    try {
+      const res = await apiRequest<{
+        deletedFiles: string[];
+        freedBytes: number;
+        mp4Count: number;
+        pngCount: number;
+        totalBytes: number;
+        maxSavedUploadedVideos: number;
+      }>('/api/videos/prune', {
+        method: 'POST',
+        body: JSON.stringify({ clearScreenshots: true }),
+      });
+      setStorageStats({
+        mp4Count: res.mp4Count,
+        pngCount: res.pngCount,
+        totalBytes: res.totalBytes,
+        maxSavedUploadedVideos: res.maxSavedUploadedVideos,
+      });
+      const freedMb = (res.freedBytes / (1024 * 1024)).toFixed(1);
+      const remMb = (res.totalBytes / (1024 * 1024)).toFixed(1);
+      setStorageFeedback(
+        res.deletedFiles.length > 0
+          ? `Dibersihkan ${res.deletedFiles.length} file lama (${freedMb} MB dibebaskan). Tersisa ${res.mp4Count} MP4 (${remMb} MB) sesuai batas Maks ${res.maxSavedUploadedVideos}.`
+          : `Sudah rapi: tidak ada file di atas batas Maks ${res.maxSavedUploadedVideos}. Tersisa ${res.mp4Count} MP4 (${remMb} MB) di disk — tekan "Hapus Semua MP4" jika ingin mengosongkan semuanya.`
+      );
+    } finally {
+      setPruningStorage(false);
+    }
+  };
+
+  const handleClearAllStoredVideos = async () => {
+    setPruningStorage(true);
+    setStorageFeedback(null);
+    try {
+      const res = await apiRequest<{
+        deletedFiles: string[];
+        freedBytes: number;
+        mp4Count: number;
+        pngCount: number;
+        totalBytes: number;
+        maxSavedUploadedVideos: number;
+      }>('/api/videos/prune', {
+        method: 'POST',
+        body: JSON.stringify({ maxKeep: 0, clearScreenshots: true, keepConfigLimit: true }),
+      });
+      setStorageStats({
+        mp4Count: res.mp4Count,
+        pngCount: res.pngCount,
+        totalBytes: res.totalBytes,
+        maxSavedUploadedVideos: res.maxSavedUploadedVideos,
+      });
+      const freedMb = (res.freedBytes / (1024 * 1024)).toFixed(1);
+      setStorageFeedback(
+        res.deletedFiles.length > 0
+          ? `Disk dikosongkan: ${res.deletedFiles.length} file dihapus (${freedMb} MB dibebaskan). Sekarang tersisa ${res.mp4Count} MP4 (aturan upload berikutnya tetap Maks ${res.maxSavedUploadedVideos}).`
+          : `Disk video lokal sudah kosong (0 MP4).`
+      );
+    } finally {
+      setPruningStorage(false);
+    }
   };
 
   const startAutoWorkflow = async () => {
@@ -395,11 +530,28 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     ? 4
     : -1;
 
+  const activeJobPercent = !activeJob
+    ? 0
+    : typeof activeJob.progressPercent === 'number'
+    ? activeJob.progressPercent
+    : activeJob.status === 'completed'
+    ? 100
+    : stageIndex >= 0
+    ? Math.min(95, (stageIndex + 1) * 23)
+    : 0;
+  const batchTotal = state.activeBatchTotal ?? 0;
+  const batchProcessed = state.activeBatchProcessed ?? 0;
+  const batchPercent = state.batchProgressPercent ?? activeJobPercent;
+
   const activeStepHint =
-    !activeJob || activeJob.status === 'completed' || activeJob.status === 'failed'
+    !activeJob && !state.isRunningBatch
       ? ''
       : state.isPaused
       ? 'Sedang dijeda sementara. Klik "Lanjutkan Otomatis" di atas untuk meneruskan.'
+      : activeJob?.progressStageLabel
+      ? activeJob.progressStageLabel
+      : !activeJob || activeJob.status === 'completed' || activeJob.status === 'failed'
+      ? state.batchStatusLabel || ''
       : activeJob.status === 'waiting_delay'
       ? `${state.agents.upload.currentTask} (jeda aman sebelum membuka TikTok Studio)`
       : activeJob.currentAgent
@@ -914,24 +1066,34 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
         </div>
 
-        {/* ONE BIG BEGINNER-FRIENDLY CTA */}
+        {/* ONE BIG BEGINNER-FRIENDLY CTA + CHAT COMMAND SHORTCUT */}
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {!state.isRunningBatch ? (
-            <button
-              type="button"
-              disabled={runningSingle}
-              onClick={() => void startAutoWorkflow()}
-              className="inline-flex w-full sm:w-auto min-h-[42px] items-center justify-center gap-2 rounded-md bg-[#d94e28] px-5 py-2 text-xs font-bold text-white hover:bg-[#bf401e] disabled:opacity-50 transition shadow-sm"
-            >
-              {runningSingle ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-              )}
-              {sourceMode === 'custom_product' && (prodName.trim() || prodUrl.trim() || productImg)
-                ? `Buat & Upload Produk Ini (${batchCount} Video)`
-                : `Mulai Riset & Upload Otomatis (${batchCount} Video)`}
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={runningSingle}
+                onClick={() => void startAutoWorkflow()}
+                className="inline-flex w-full sm:w-auto min-h-[42px] items-center justify-center gap-2 rounded-md bg-[#d94e28] px-5 py-2 text-xs font-bold text-white hover:bg-[#bf401e] disabled:opacity-50 transition shadow-sm"
+              >
+                {runningSingle ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                )}
+                {sourceMode === 'custom_product' && (prodName.trim() || prodUrl.trim() || productImg)
+                  ? `Buat & Upload Produk Ini (${batchCount} Video)`
+                  : `Mulai Riset & Upload Otomatis (${batchCount} Video)`}
+              </button>
+              <button
+                type="button"
+                onClick={() => onChatWithWorker('tiktok-manajer')}
+                className="inline-flex w-full sm:w-auto min-h-[42px] items-center justify-center gap-1.5 rounded-md border border-[#e2ddd3] bg-[#f6f4ef] px-4 py-2 text-xs font-semibold text-[#141413] hover:bg-[#efece5] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed] dark:hover:bg-[#2d2a26] transition"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-[#d94e28]" aria-hidden="true" />
+                Atau Perintah via Chat Agent
+              </button>
+            </>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -974,12 +1136,21 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#d94e28]">
                 <span>
                   {activeJob
-                    ? `Proses Video #${activeJob.cycleNumber}`
+                    ? `Proses Video #${activeJob.cycleNumber} (${activeJob.durationSec || state.config.videoDurationSec || 10}s)`
+                    : state.isRunningBatch
+                    ? 'Mempersiapkan Batch...'
                     : 'Menunggu Perintah'}
                 </span>
+                {(activeJob || state.isRunningBatch) && (
+                  <span className="inline-flex items-center rounded bg-[#d94e28] px-1.5 py-0.5 text-[10px] font-mono font-bold tabular-nums text-white">
+                    {activeJob ? activeJobPercent : batchPercent}%
+                  </span>
+                )}
                 {activeJob?.skillUsed && (
                   <span className="inline-flex items-center gap-1 rounded bg-[#d94e28]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#d94e28]">
-                    {activeJob.skillUsed === 'prompt-affliate-furniture' ? 'Gaya Furniture' : 'Gaya Produk Bebas'}
+                    {activeJob.skillUsed === 'prompt-affliate-furniture'
+                      ? `Gaya Furniture${activeJob.dimensionsCm ? ` · ${activeJob.dimensionsCm}` : ''}`
+                      : 'Gaya Produk Bebas'}
                   </span>
                 )}
                 {activeJob?.yellowBasketStatus && (
@@ -1035,6 +1206,56 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             </div>
           )}
         </div>
+
+        {(activeJob || state.isRunningBatch) && (
+          <div className="space-y-2 rounded-md border border-[#e2ddd3] bg-[#f6f4ef] p-3 dark:border-[#2d2a26] dark:bg-[#111110]">
+            {(batchTotal > 1 || (state.isRunningBatch && !activeJob)) && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-[#141413] dark:text-[#f4f2ed]">
+                    Total Batch ({Math.min(batchProcessed + (state.isRunningBatch && batchProcessed < batchTotal ? 1 : 0), Math.max(1, batchTotal))}/{Math.max(1, batchTotal)} Produk)
+                  </span>
+                  <span className="font-mono font-bold tabular-nums text-[#d94e28]">
+                    {batchPercent}%
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-[#e2ddd3] dark:bg-[#2d2a26]">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      isJobFailed ? 'bg-rose-600' : 'bg-[#d94e28]'
+                    }`}
+                    style={{ width: `${Math.max(state.isRunningBatch ? 3 : 0, Math.min(100, batchPercent))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {activeJob && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium text-[#57544e] dark:text-[#a39e94] truncate">
+                    {activeStepHint || `Video #${activeJob.cycleNumber}`}
+                  </span>
+                  <span className="shrink-0 font-mono font-bold tabular-nums text-[#141413] dark:text-[#f4f2ed]">
+                    {activeJobPercent}%
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-[#e2ddd3] dark:bg-[#2d2a26]">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      isJobFailed
+                        ? 'bg-rose-600'
+                        : activeJob.status === 'completed'
+                        ? 'bg-emerald-600'
+                        : 'bg-[#d94e28]'
+                    }`}
+                    style={{ width: `${Math.max(activeJob.status === 'queued' ? 3 : 0, Math.min(100, activeJobPercent))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {stages.map((label, idx) => {
@@ -1138,6 +1359,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                           Siap Keranjang
                         </span>
                       )}
+                      {prod.skillType === 'furniture' && (
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                          Skill Furniture{prod.dimensionsCm ? ` · ${prod.dimensionsCm}` : ''}
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#57544e] dark:text-[#a39e94]">
                       <span>{formatIdr(prod.priceIdr)}</span>
@@ -1184,20 +1410,83 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
       {/* HASIL VIDEO SELESAI */}
       <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-[#141413] dark:text-[#f4f2ed]">
-            Video Selesai ({completedJobs.length})
-          </h3>
-          {!isSimpleMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-[#141413] dark:text-[#f4f2ed]">
+              Video Selesai ({completedJobs.length})
+            </h3>
+            <p className="text-[11px] text-[#57544e] dark:text-[#a39e94]">
+              Di disk:{' '}
+              <strong className="text-[#141413] dark:text-[#f4f2ed]">
+                {storageStats
+                  ? `${storageStats.mp4Count} MP4${
+                      storageStats.pngCount > 0 ? ` + ${storageStats.pngCount} PNG` : ''
+                    } (${(storageStats.totalBytes / (1024 * 1024)).toFixed(1)} MB)`
+                  : 'memuat...'}
+              </strong>{' '}
+              · Otomatis simpan maks. {state.config.maxSavedUploadedVideos ?? 5} MP4 terbaru setelah upload.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[#57544e] dark:text-[#a39e94]">Simpan MP4:</span>
+            {[0, 3, 5, 10].map((lim) => {
+              const activeLimit = state.config.maxSavedUploadedVideos ?? 5;
+              return (
+                <button
+                  key={lim}
+                  type="button"
+                  disabled={pruningStorage}
+                  onClick={() => void handleSetMaxSavedVideos(lim)}
+                  className={`rounded px-2 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+                    activeLimit === lim
+                      ? 'bg-[#141413] text-white dark:bg-[#f4f2ed] dark:text-[#111110]'
+                      : 'border border-[#e2ddd3] bg-[#f6f4ef] text-[#57544e] hover:text-[#141413] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#a39e94]'
+                  }`}
+                >
+                  {lim === 0 ? 'Hapus Langsung' : `Maks ${lim}`}
+                </button>
+              );
+            })}
             <button
               type="button"
-              onClick={() => onGoToTab('lainnya')}
-              className="text-xs font-medium text-[#d94e28] hover:underline"
+              disabled={pruningStorage}
+              onClick={() => void handlePruneVideosNow()}
+              title="Hapus file MP4 berlebih + screenshot debug lama sesuai batas"
+              className="inline-flex items-center gap-1 rounded border border-[#e2ddd3] bg-white px-2 py-1 text-[11px] font-medium text-[#57544e] hover:border-[#d94e28] hover:text-[#d94e28] disabled:opacity-50 dark:border-[#2d2a26] dark:bg-[#191816] dark:text-[#a39e94]"
             >
-              Lihat Riwayat & Biaya Lengkap
+              {pruningStorage ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <Trash2 className="h-3 w-3" aria-hidden="true" />
+              )}
+              Bersihkan
             </button>
-          )}
+            <button
+              type="button"
+              disabled={pruningStorage || (storageStats !== null && storageStats.mp4Count === 0 && storageStats.pngCount === 0)}
+              onClick={() => void handleClearAllStoredVideos()}
+              title="Hapus semua file MP4 & debug dari disk sekarang tanpa mengubah aturan Maks simpan"
+              className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-500/20 disabled:opacity-40 dark:text-rose-300"
+            >
+              Hapus Semua MP4
+            </button>
+            {!isSimpleMode && (
+              <button
+                type="button"
+                onClick={() => onGoToTab('lainnya')}
+                className="ml-1 text-xs font-medium text-[#d94e28] hover:underline"
+              >
+                Lihat Riwayat & Biaya Lengkap
+              </button>
+            )}
+          </div>
         </div>
+
+        {storageFeedback && (
+          <div className="rounded-md border border-[#e2ddd3] bg-[#f6f4ef] px-3 py-2 text-xs text-[#141413] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed]">
+            {storageFeedback}
+          </div>
+        )}
 
         {completedJobs.length > 0 ? (
           <div className="divide-y divide-[#e2ddd3] dark:divide-[#2d2a26] rounded-lg border border-[#e2ddd3] bg-white dark:border-[#2d2a26] dark:bg-[#191816]">
@@ -1221,6 +1510,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         {job.uploadRemoteStatus}
                       </span>
                     )}
+                    {!job.videoUrl && (
+                      <span className="rounded bg-[#f6f4ef] px-1.5 py-0.5 text-[10px] text-[#57544e] dark:bg-[#22201d] dark:text-[#a39e94]">
+                        MP4 dihapus (hemat storage)
+                      </span>
+                    )}
                   </div>
                   <div className="mt-0.5 text-xs text-[#57544e] dark:text-[#a39e94] truncate">
                     {formatIdr(job.priceIdr)} · {job.uploadAccountUsed || 'TikTok'}
@@ -1234,7 +1528,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-md border border-[#e2ddd3] bg-[#f6f4ef] px-3 py-1.5 text-xs font-semibold text-[#141413] hover:bg-[#d94e28] hover:border-[#d94e28] hover:text-white dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed]"
                 >
                   <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-                  Tonton
+                  {job.videoUrl ? 'Tonton' : 'Lihat Konsep'}
                 </button>
               </div>
             ))}

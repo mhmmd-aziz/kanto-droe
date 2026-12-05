@@ -43,7 +43,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<AdminTabId>('mulai');
   const [advancedSubTab, setAdvancedSubTab] = useState<AdvancedSubTabId>('analytics');
   const [selectedNode, setSelectedNode] = useState<CameraFocusTarget>('overview');
-  const [selectedWorkerId, setSelectedWorkerId] = useState<WorkerNodeId>('reminder-floor1');
+  const [selectedWorkerId, setSelectedWorkerId] = useState<WorkerNodeId>('tiktok-manajer');
   const [focusedAgent, setFocusedAgent] = useState<AgentId>('editor');
   const [inspectedJob, setInspectedJob] = useState<VideoJob | null>(null);
   const [playingVideoJob, setPlayingVideoJob] = useState<VideoJob | null>(null);

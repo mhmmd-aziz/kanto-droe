@@ -15,7 +15,7 @@ interface ReadinessProfiles {
 export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
   const [newLabel, setNewLabel] = useState('');
   const [newEmail, setNewEmail] = useState('');
-  const [newLimit, setNewLimit] = useState(8);
+  const [newLimit, setNewLimit] = useState(100);
   const [newApiKey, setNewApiKey] = useState('');
   const [profiles, setProfiles] = useState<ReadinessProfiles | null>(null);
   const [browserMsg, setBrowserMsg] = useState<string | null>(null);

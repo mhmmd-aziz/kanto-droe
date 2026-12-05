@@ -19,6 +19,7 @@ import type {
 import { officeStore } from './store';
 import { officeOrchestrator } from './orchestrator';
 import { handleWorkerChat, WORKER_PERSONAS } from './chat';
+import { getVideoStorageSummary, pruneStoredVideos } from './videoStorage';
 import {
   buildClaudeDesktopConfig,
   buildLangGraphPythonScript,
@@ -85,6 +86,22 @@ app.post('/api/batch/start', (req, res) => {
   res.json({ ok: true, state: officeStore.getPublicState() });
 });
 
+app.post('/api/batch/top', (req, res) => {
+  const count = typeof req.body?.count === 'number' ? Math.max(1, Math.min(20, req.body.count)) : 5;
+  const niche = typeof req.body?.niche === 'string' ? req.body.niche.trim() : undefined;
+  const publishMode = req.body?.publishMode === 'publish' ? 'publish' : req.body?.publishMode === 'draft' ? 'draft' : undefined;
+  const durationSec = typeof req.body?.durationSec === 'number' ? req.body.durationSec : 10;
+  const result = officeOrchestrator.startTopProductsBatch({
+    count,
+    niche,
+    publishMode,
+    durationSec,
+    requireYellowBasket: req.body?.requireYellowBasket !== false,
+    refreshResearch: Boolean(req.body?.refreshResearch),
+  });
+  res.json({ ok: result.started, ...result, state: officeStore.getPublicState() });
+});
+
 app.post('/api/batch/single', (req, res) => {
   if (typeof req.body?.productId === 'string' && req.body.productId.trim()) {
     officeOrchestrator.enqueuePriorityProduct(req.body.productId.trim());
@@ -132,13 +149,22 @@ app.patch('/api/config', (req, res) => {
       ? patch.tiktokAccessToken.trim()
       : state.config.tiktokAccessToken;
 
+  const normalizedMaxSaved =
+    typeof patch.maxSavedUploadedVideos === 'number' && Number.isFinite(patch.maxSavedUploadedVideos)
+      ? Math.max(0, Math.min(50, Math.round(patch.maxSavedUploadedVideos)))
+      : state.config.maxSavedUploadedVideos;
+
   state.config = {
     ...state.config,
     ...patch,
+    maxSavedUploadedVideos: normalizedMaxSaved,
     geminiApiKey: nextGemini,
     anthropicApiKey: nextAnthropic,
     tiktokAccessToken: nextTiktokToken,
   };
+  if (typeof patch.maxSavedUploadedVideos === 'number') {
+    pruneStoredVideos(state, normalizedMaxSaved);
+  }
   officeStore.persistNow();
   officeOrchestrator.broadcastState();
   // Refresh MCP servers when credentials change so child processes receive updated env vars
@@ -246,7 +272,7 @@ app.post('/api/flow-accounts', (req, res) => {
     email: email || `studio.flow0${state.flowAccounts.length + 1}@kantor-ai.id`,
     apiKey: typeof apiKey === 'string' && apiKey.trim() && !apiKey.startsWith('••••') ? apiKey.trim() : undefined,
     profileDir: id,
-    dailyLimit: typeof dailyLimit === 'number' ? Math.max(1, dailyLimit) : 8,
+    dailyLimit: typeof dailyLimit === 'number' ? Math.max(1, dailyLimit) : 100,
     usedToday: 0,
     status: 'active',
     cookieHealth: 'valid',
@@ -670,6 +696,33 @@ app.post('/api/browser/close', async (req, res) => {
   }
 });
 
+// Video Disk Storage Summary & Auto-Prune Endpoints (registered BEFORE :fileName)
+app.get('/api/videos/storage', (_req, res) => {
+  const state = officeStore.getState();
+  const maxKeep = state.config.maxSavedUploadedVideos ?? 5;
+  res.json({ ok: true, ...getVideoStorageSummary(maxKeep) });
+});
+
+app.post('/api/videos/prune', (req, res) => {
+  const maxKeep =
+    typeof req.body?.maxKeep === 'number' && Number.isFinite(req.body.maxKeep)
+      ? req.body.maxKeep
+      : undefined;
+  const clearScreenshots = Boolean(req.body?.clearScreenshots);
+  const keepConfigLimit = Boolean(req.body?.keepConfigLimit);
+  const result = officeOrchestrator.pruneVideosNow({
+    maxKeep,
+    clearScreenshots,
+    keepConfigLimit,
+  });
+  const state = officeStore.getState();
+  res.json({
+    ok: true,
+    ...result,
+    ...getVideoStorageSummary(state.config.maxSavedUploadedVideos ?? 5),
+  });
+});
+
 // Serve Generated Real MP4 Videos & Debug Screenshots
 app.get('/api/videos/:fileName', (req, res) => {
   const safeName = path.basename(req.params.fileName);
@@ -877,6 +930,19 @@ app.post('/api/webhooks/external', (req, res) => {
   }
 
   res.json({ ok: true, event });
+});
+
+// Live sub-step percentage progress webhook used by MCP stdio child servers
+app.post('/api/webhooks/progress', (req, res) => {
+  const { jobId, percent, label } = req.body as {
+    jobId?: string;
+    percent?: number;
+    label?: string;
+  };
+  if (typeof percent === 'number' && label) {
+    officeOrchestrator.updateJobProgress(jobId, percent, label);
+  }
+  res.json({ ok: true });
 });
 
 // Serve built frontend in production if dist/ exists

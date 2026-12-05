@@ -3,7 +3,7 @@ import path from 'path';
 import type { BrowserContext, Page } from 'playwright-core';
 import type { OfficeConfig, ProductSeed, UploadAccount } from '../../shared/types';
 import { callLiveLlmIfConfigured } from '../liveLlm';
-import { detectSkillForProduct } from '../skillDesigner';
+import { detectSkillForProduct, extractDimensionsCm, normalizeDimensionsCm } from '../skillDesigner';
 import {
   closeProfileBrowser,
   detectAuthOrCaptchaGate,
@@ -80,11 +80,6 @@ function ensureProductsDir() {
   if (!fs.existsSync(PRODUCTS_ASSET_DIR)) {
     fs.mkdirSync(PRODUCTS_ASSET_DIR, { recursive: true });
   }
-}
-
-function extractDimensionsCm(text: string): string | undefined {
-  const m = text.match(/(\d+(?:[.,]\d+)?\s*[x×]\s*\d+(?:[.,]\d+)?(?:\s*[x×]\s*\d+(?:[.,]\d+)?)?\s*cm)/i);
-  return m?.[1]?.replace(/\s+/g, ' ').trim();
 }
 
 function parsePriceIdr(text: string): number | undefined {
@@ -368,14 +363,21 @@ async function fetchTikTokShowcaseProducts(context: BrowserContext): Promise<Raw
  * (locking exact `tiktokProductId` & title so Yellow Basket attachment never mismatches),
  * falling back to TikTok-Tokopedia catalog only if the Showcase is empty.
  */
+export type ResearchProgressCallback = (percent: number, label: string) => void;
+
 export async function researchRealTikTokProducts(params: {
   account: UploadAccount;
   config: OfficeConfig;
   niche?: string;
   existingProductNames?: string[];
   limit?: number;
+  onProgress?: ResearchProgressCallback;
 }): Promise<TikTokResearchResult> {
-  const { account, config, niche, existingProductNames = [], limit = 6 } = params;
+  const { account, config, niche, existingProductNames = [], limit = 6, onProgress } = params;
+  const emitRes = (pct: number, label: string) => {
+    if (onProgress) onProgress(pct, label);
+  };
+  emitRes(10, 'Membuka TikTok Studio & memeriksa sesi login...');
   const profileId = resolveTiktokProfileId(account, config);
   const rawItems: RawTikTokScrapedItem[] = [];
   const usedSources: string[] = [];
@@ -395,6 +397,7 @@ export async function researchRealTikTokProducts(params: {
     }
     recentStudioText = studioInfo.recentText;
     usedSources.push('TikTok Studio Terverifikasi');
+    emitRes(35, 'Mengambil daftar produk Etalase TikTok Shop...');
 
     // 2. Pull REAL Active Affiliate Products directly from this account's TikTok Showcase
     const showcaseItems = await fetchTikTokShowcaseProducts(context);
@@ -444,7 +447,8 @@ export async function researchRealTikTokProducts(params: {
     });
 
     // Download clean studio thumbnails for top candidates
-    for (let i = 0; i < Math.min(rawItems.length, 15); i++) {
+    emitRes(70, `Mengunduh foto ${Math.min(rawItems.length, Math.max(15, limit + 4))} produk teratas...`);
+    for (let i = 0; i < Math.min(rawItems.length, Math.max(15, limit + 4)); i++) {
       const item = rawItems[i];
       if (!item.imageUrl || downloadedMap.has(item.imageUrl)) continue;
       const saved = await downloadProductImageLocally(item.imageUrl, item.title, context);
@@ -494,6 +498,7 @@ export async function researchRealTikTokProducts(params: {
         : 0;
     return b.soldScore + bNiche + bPosted - (a.soldScore + aNiche + aPosted);
   });
+  emitRes(85, `Menyusun ${Math.min(limit, poolToScore.length)} produk teratas siap keranjang...`);
 
   let structuredProducts: ProductSeed[] = [];
 
@@ -506,6 +511,7 @@ export async function researchRealTikTokProducts(params: {
     const llmInput = poolToScore.slice(0, 12).map((r, idx) => ({
       idx,
       rawTitle: r.title,
+      detectedDimensionsCm: extractDimensionsCm(r.title || r.description || ''),
       priceIdr: r.priceIdr,
       sold: r.soldCountLabel,
       rating: r.ratingLabel,
@@ -514,8 +520,8 @@ export async function researchRealTikTokProducts(params: {
     const llmRes = await callLiveLlmIfConfigured({
       modelId: 'gemini-3-flash',
       systemPrompt:
-        'Anda kurator affiliate TikTok Shop Indonesia. Dari produk nyata hasil riset terlaris berikut, pilih produk paling cocok untuk video promosi 10 detik + keranjang kuning. Keluarkan HANYA JSON array valid.',
-      userPrompt: `Produk nyata:\n${JSON.stringify(llmInput)}\n\nKeluarkan maksimal ${limit} item JSON array:\n[{"idx":0,"productName":"Nama bersih 3-6 kata","tiktokProductQuery":"2-4 kata kunci pencarian keranjang kuning","category":"Kategori produk","skillType":"furniture atau bebas","dimensionsCm":"opsional cm bila furniture","sellingPoints":["keunggulan 1","keunggulan 2","keunggulan 3"],"potentialReason":"1 kalimat singkat kenapa berpotensi laku"}]`,
+        'Anda kurator affiliate TikTok Shop Indonesia. Dari produk nyata hasil riset terlaris berikut, pilih produk paling cocok untuk video promosi 10 detik + keranjang kuning. Jika produk furniture/rumah tangga (sofa, bean bag, meja, kursi, rak, lemari, cermin, organizer, perlengkapan rumah), wajib deteksi skillType "furniture" dan isi dimensionsCm dengan satuan cm yang jelas. Keluarkan HANYA JSON array valid.',
+      userPrompt: `Produk nyata:\n${JSON.stringify(llmInput)}\n\nKeluarkan maksimal ${limit} item JSON array:\n[{"idx":0,"productName":"Nama bersih 3-6 kata","tiktokProductQuery":"2-4 kata kunci pencarian keranjang kuning","category":"Kategori produk","skillType":"furniture atau bebas","dimensionsCm":"WAJIB ukuran P x L x T cm bila furniture (ambil dari detectedDimensionsCm/rawTitle)","sellingPoints":["keunggulan 1","keunggulan 2","keunggulan 3"],"potentialReason":"1 kalimat singkat kenapa berpotensi laku"}]`,
       geminiApiKey: config.geminiApiKey,
       anthropicApiKey: config.anthropicApiKey,
     });
@@ -542,6 +548,14 @@ export async function researchRealTikTokProducts(params: {
               const rawRef = poolToScore[typeof p.idx === 'number' ? p.idx : i] ?? poolToScore[0];
               const localImg = rawRef?.imageUrl ? downloadedMap.get(rawRef.imageUrl) : undefined;
               const cleanName = p.productName!.trim();
+              const extractedDims = normalizeDimensionsCm(
+                extractDimensionsCm(rawRef?.tiktokShowcaseTitle || rawRef?.title || rawRef?.description || cleanName) ||
+                  p.dimensionsCm?.trim()
+              );
+              const rawPoints =
+                Array.isArray(p.sellingPoints) && p.sellingPoints.length > 0
+                  ? p.sellingPoints.slice(0, 3)
+                  : ['Terlaris dengan ulasan tinggi', 'Mudah didemokan 10 detik', 'Siap taut keranjang kuning'];
               const seed: ProductSeed = {
                 id: `prod-tt-${Date.now().toString(36)}-${i}`,
                 productName: cleanName,
@@ -550,12 +564,9 @@ export async function researchRealTikTokProducts(params: {
                 priceIdr: rawRef?.priceIdr || 89000,
                 commissionPercent: rawRef?.commissionPercent || 15,
                 trendScore: rawRef?.soldScore || 92,
-                sellingPoints:
-                  Array.isArray(p.sellingPoints) && p.sellingPoints.length > 0
-                    ? p.sellingPoints.slice(0, 3)
-                    : ['Terlaris dengan ulasan tinggi', 'Mudah didemokan 10 detik', 'Siap taut keranjang kuning'],
+                sellingPoints: rawPoints,
                 skillType: p.skillType === 'furniture' ? 'furniture' : 'bebas',
-                dimensionsCm: p.dimensionsCm?.trim() || extractDimensionsCm(rawRef?.description || cleanName),
+                dimensionsCm: extractedDims,
                 productUrl: rawRef?.productUrl,
                 tiktokProductId: rawRef?.tiktokProductId,
                 tiktokShowcaseTitle: rawRef?.tiktokShowcaseTitle,
@@ -568,7 +579,11 @@ export async function researchRealTikTokProducts(params: {
                 potentialReason: p.potentialReason?.trim() || `${rawRef?.soldCountLabel || 'Terjual ribuan'} · rating ${rawRef?.ratingLabel || '4.8'}.`,
                 fetchedAt: nowIso,
               };
-              seed.skillType = detectSkillForProduct(seed, 'auto') === 'prompt-affliate-furniture' ? 'furniture' : 'bebas';
+              const isFurn = detectSkillForProduct(seed, 'auto') === 'prompt-affliate-furniture';
+              seed.skillType = isFurn ? 'furniture' : 'bebas';
+              if (isFurn && seed.dimensionsCm && !seed.sellingPoints.some((pt) => /\bcm\b/i.test(pt))) {
+                seed.sellingPoints = [`Ukuran detail ${seed.dimensionsCm}`, ...seed.sellingPoints].slice(0, 3);
+              }
               return seed;
             });
         } catch {
@@ -585,7 +600,7 @@ export async function researchRealTikTokProducts(params: {
       const localImg = r.imageUrl ? downloadedMap.get(r.imageUrl) : undefined;
       const cleanName = sanitizeCleanProductTitle(r.title);
       const queryWords = cleanName.split(/\s+/).slice(0, 3).join(' ');
-      const dims = extractDimensionsCm(r.description || r.title);
+      const dims = normalizeDimensionsCm(extractDimensionsCm(r.tiktokShowcaseTitle || r.description || r.title));
       const seed: ProductSeed = {
         id: `prod-tt-${Date.now().toString(36)}-${i}`,
         productName: cleanName,
@@ -595,8 +610,8 @@ export async function researchRealTikTokProducts(params: {
         commissionPercent: 15,
         trendScore: r.soldScore,
         sellingPoints: [
-          `${r.soldCountLabel || 'Terjual ribuan'} di pasar Indonesia`,
-          dims ? `Ukuran ringkas ${dims}` : `Rating pembeli ${r.ratingLabel || '4.8'}/5`,
+          dims ? `Ukuran detail ${dims}` : `${r.soldCountLabel || 'Terjual ribuan'} di pasar Indonesia`,
+          `${r.soldCountLabel || 'Material tebal & kokoh'}`,
           'Visual produk jelas untuk demo 10 detik',
         ],
         dimensionsCm: dims,
@@ -617,6 +632,7 @@ export async function researchRealTikTokProducts(params: {
     });
   }
 
+  emitRes(100, `Riset selesai (${structuredProducts.length} produk siap keranjang)`);
   return {
     ok: true,
     sourceSummary: usedSources.join(' + '),

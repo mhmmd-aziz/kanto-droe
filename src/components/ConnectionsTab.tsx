@@ -76,7 +76,7 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
 
   const [newLabel, setNewLabel] = useState('');
   const [newEmail, setNewEmail] = useState('');
-  const [newLimit, setNewLimit] = useState(8);
+  const [newLimit, setNewLimit] = useState(100);
   const [newApiKey, setNewApiKey] = useState('');
   const [newTiktokHandle, setNewTiktokHandle] = useState('');
 
@@ -863,7 +863,7 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
               type="number"
               aria-label="Limit harian"
               min={1}
-              max={50}
+              max={500}
               value={newLimit}
               onChange={(e) => setNewLimit(Number(e.target.value))}
               className="min-h-[34px] rounded border border-[#e2ddd3] bg-[#f6f4ef] px-2 text-xs font-mono dark:border-[#2d2a26] dark:bg-[#111110]"

@@ -21,7 +21,8 @@ import { uploadRealToTikTok, TiktokUploadError } from './providers/tiktokUploade
 import { researchRealTikTokProducts, TiktokResearchError } from './providers/tiktokResearcher';
 import { closeProfileBrowser, resolveFlowProfileId, resolveTiktokProfileId } from './providers/browserSession';
 import { mcpClientManager } from './mcpClientManager';
-import { buildSkillDesignPackage, detectSkillForProduct } from './skillDesigner';
+import { buildSkillDesignPackage, detectSkillForProduct, extractDimensionsCm, normalizeDimensionsCm } from './skillDesigner';
+import { pruneStoredVideos } from './videoStorage';
 
 function randInt(min: number, max: number): number {
   return Math.floor(Math.random() * (max - min + 1)) + min;
@@ -43,7 +44,34 @@ class OfficeOrchestrator {
     }
   }
 
-  public async runRealTikTokResearch(niche?: string): Promise<{
+  public updateJobProgress(jobId: string | undefined, percent: number, label: string) {
+    const state = officeStore.getState();
+    const target =
+      (jobId ? state.jobs.find((j) => j.id === jobId) : undefined) ??
+      (state.activeJobId ? state.jobs.find((j) => j.id === state.activeJobId) : undefined);
+
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    if (target) {
+      target.progressPercent = clamped;
+      target.progressStageLabel = label;
+      if (target.currentAgent && state.agents[target.currentAgent]?.status !== 'error') {
+        state.agents[target.currentAgent].currentTask = label;
+      }
+    }
+
+    const total = Math.max(1, state.activeBatchTotal ?? 1);
+    const processed = Math.min(total, state.activeBatchProcessed ?? 0);
+    const activeFrac = target && target.status !== 'completed' && target.status !== 'failed' ? clamped / 100 : 0;
+    state.batchProgressPercent = Math.max(
+      0,
+      Math.min(100, Math.round(((processed + activeFrac) / total) * 100))
+    );
+    state.batchStatusLabel = target ? `#${target.cycleNumber} ${target.productName}: ${label}` : label;
+    officeStore.scheduleSave();
+    this.broadcastState();
+  }
+
+  public async runRealTikTokResearch(niche?: string, limit = 6): Promise<{
     ok: boolean;
     sourceSummary: string;
     products: ProductSeed[];
@@ -97,7 +125,7 @@ class OfficeOrchestrator {
         }>(
           'shopee-tiktok-mcp',
           'discover_real_tiktok_products',
-          { niche, limit: 6, skipNotify: true },
+          { niche, limit: Math.max(6, Math.min(25, limit)), skipNotify: true },
           150_000
         );
         this.bumpMcpMetric('shopee-tiktok-mcp', Date.now() - startTs, mcpRes.isError);
@@ -124,7 +152,15 @@ class OfficeOrchestrator {
           config: state.config,
           niche,
           existingProductNames: existingNames,
-          limit: 6,
+          limit: Math.max(6, Math.min(25, limit)),
+          onProgress: (pct, label) => {
+            this.setAgentStatus('analisis', 'mcp_call', `[${pct}%] ${label}`);
+            if (state.isRunningBatch && !state.activeJobId) {
+              state.batchProgressPercent = Math.min(10, Math.max(2, Math.round(pct * 0.08)));
+              state.batchStatusLabel = label;
+              this.broadcastState();
+            }
+          },
         });
         this.bumpMcpMetric('shopee-tiktok-mcp', Date.now() - startTs);
       }
@@ -303,12 +339,13 @@ class OfficeOrchestrator {
     });
   }
 
-  public startBatch(count?: number) {
+  public startBatch(count?: number, batchLabel?: string) {
     const state = officeStore.getState();
     const targetCount = count ?? state.config.targetVideosPerDay;
     if (this.loopRunning) {
       state.isPaused = false;
       state.activeBatchRemaining += targetCount;
+      state.activeBatchTotal = (state.activeBatchTotal ?? state.activeBatchProcessed ?? 0) + targetCount;
       this.broadcastState();
       return;
     }
@@ -317,13 +354,166 @@ class OfficeOrchestrator {
     state.isRunningBatch = true;
     state.isPaused = false;
     state.activeBatchRemaining = targetCount;
+    state.activeBatchTotal = targetCount;
+    state.activeBatchProcessed = 0;
+    state.batchProgressPercent = 2;
+    state.batchStatusLabel = batchLabel || `Memulai batch ${targetCount} video (${state.config.videoDurationSec || 10}s)...`;
     this.emitEvent({
       type: 'batch_status',
-      label: `Memulai batch produksi ${targetCount} video (10s)`,
+      label: `Memulai batch produksi ${targetCount} video (${state.config.videoDurationSec || 10}s)`,
       detail: `Mode: ${state.config.executionMode === 'live_api' ? 'Live API' : 'Simulasi Arsitektur'} · Speed ${state.config.simSpeed}x`,
     });
     this.broadcastState();
     void this.runLoop();
+  }
+
+  public startTopProductsBatch(opts: {
+    count: number;
+    niche?: string;
+    requireYellowBasket?: boolean;
+    publishMode?: 'draft' | 'publish';
+    durationSec?: number;
+    refreshResearch?: boolean;
+    fastUploadMode?: boolean;
+  }): { started: boolean; alreadyRunning: boolean; predictedProducts: ProductSeed[]; message: string } {
+    const state = officeStore.getState();
+    const count = Math.max(1, Math.min(20, Math.round(opts.count || 1)));
+
+    if (this.loopRunning || state.isRunningBatch) {
+      return {
+        started: false,
+        alreadyRunning: true,
+        predictedProducts: [],
+        message: 'Masih ada proses batch yang sedang berjalan. Hentikan atau tunggu selesai dulu.',
+      };
+    }
+
+    state.config.platformMode = 'tiktok_only';
+    state.config.autoResearchTikTok = true;
+    if (opts.durationSec && opts.durationSec >= 8 && opts.durationSec <= 15) {
+      state.config.videoDurationSec = opts.durationSec;
+    } else if (!state.config.videoDurationSec) {
+      state.config.videoDurationSec = 10;
+    }
+    if (typeof opts.requireYellowBasket === 'boolean') {
+      state.config.requireYellowBasket = opts.requireYellowBasket;
+    }
+    if (typeof opts.fastUploadMode === 'boolean') {
+      state.config.fastUploadMode = opts.fastUploadMode;
+    }
+    if (opts.publishMode) {
+      state.config.tiktokPublishMode = opts.publishMode;
+      state.uploadAccounts.forEach((acc) => {
+        if (acc.platform === 'tiktok') {
+          acc.publishMode = opts.publishMode;
+        }
+      });
+    }
+
+    const selectRankedTopProducts = (limit: number): ProductSeed[] => {
+      const doneNames = new Set(
+        state.jobs.filter((j) => j.status === 'completed').map((j) => j.productName.toLowerCase())
+      );
+      const nicheWords = (opts.niche || '')
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((w) => w.length >= 3);
+      const scoreOf = (p: ProductSeed) => {
+        const hay = `${p.productName} ${p.category}`.toLowerCase();
+        const nicheBonus = nicheWords.reduce((sum, w) => (hay.includes(w) ? sum + 25 : sum), 0);
+        const showcaseBonus = p.tiktokProductId ? 1000 : 0;
+        const realBonus = p.researchSource && p.researchSource !== 'sample' ? 300 : 0;
+        const unusedBonus = !doneNames.has(p.productName.toLowerCase()) ? 200 : 0;
+        return showcaseBonus + realBonus + unusedBonus + nicheBonus + p.trendScore;
+      };
+      const requireShowcase =
+        (opts.requireYellowBasket ?? state.config.requireYellowBasket !== false) &&
+        state.config.tiktokUploadEngine !== 'simulation';
+      const candidates = state.productCatalog.filter((p) =>
+        requireShowcase ? Boolean(p.tiktokProductId) && p.researchSource !== 'sample' : true
+      );
+      return [...candidates].sort((a, b) => scoreOf(b) - scoreOf(a)).slice(0, limit);
+    };
+
+    const doneNamesBefore = new Set(
+      state.jobs.filter((j) => j.status === 'completed').map((j) => j.productName.toLowerCase())
+    );
+    const unusedShowcaseCount = state.productCatalog.filter(
+      (p) => p.researchSource && p.researchSource !== 'sample' && Boolean(p.tiktokProductId) && !doneNamesBefore.has(p.productName.toLowerCase())
+    ).length;
+    const isRealMode =
+      state.config.videoEngine !== 'simulation' || state.config.tiktokUploadEngine !== 'simulation';
+    const needsResearchFirst = isRealMode && (opts.refreshResearch || unusedShowcaseCount < count);
+
+    this.stopRequested = false;
+    this.priorityProductQueue = [];
+    state.isRunningBatch = true;
+    state.isPaused = false;
+    state.activeBatchRemaining = count;
+    state.activeBatchTotal = count;
+    state.activeBatchProcessed = 0;
+    state.batchProgressPercent = 2;
+    state.batchStatusLabel = needsResearchFirst
+      ? `Mengambil ${count} produk teratas Etalase TikTok...`
+      : `Menyiapkan ${count} produk teratas (${state.config.videoDurationSec}s + keranjang)...`;
+
+    const initialPreview = selectRankedTopProducts(count);
+    if (!needsResearchFirst) {
+      this.priorityProductQueue = initialPreview.map((p) => p.id);
+    }
+
+    officeStore.persistNow();
+    this.emitEvent({
+      type: 'batch_status',
+      label: `Agen memulai ${count} produk teratas (${state.config.videoDurationSec}s + Keranjang Kuning)`,
+      detail: opts.niche ? `Niche: ${opts.niche}` : 'Etalase & tren tertinggi',
+    });
+    this.broadcastState();
+
+    void (async () => {
+      if (needsResearchFirst) {
+        const rRes = await this.runRealTikTokResearch(opts.niche, Math.max(12, count + 6));
+        if (this.stopRequested) {
+          state.isRunningBatch = false;
+          state.activeBatchRemaining = 0;
+          officeStore.persistNow();
+          this.broadcastState();
+          return;
+        }
+        const rankedAfter = selectRankedTopProducts(count);
+        if (rankedAfter.length === 0) {
+          this.pushReminder({
+            severity: 'action',
+            floor: 'tiktok',
+            speakerId: 'reminder-floor1',
+            speakerName: 'Asisten Lantai 1 (TikTok)',
+            title: 'Produk Etalase Siap Keranjang Kosong',
+            message:
+              rRes.errorMessage ||
+              'Tidak ditemukan produk aktif di Etalase TikTok akun ini. Tambahkan produk ke Etalase TikTok dulu.',
+          });
+          this.stopBatch();
+          return;
+        }
+        this.priorityProductQueue = rankedAfter.map((p) => p.id);
+        state.activeBatchRemaining = Math.min(count, rankedAfter.length);
+        state.activeBatchTotal = state.activeBatchRemaining;
+        state.batchProgressPercent = 5;
+        state.batchStatusLabel = `${rankedAfter.length} produk teratas siap diproses (0/${state.activeBatchTotal})`;
+        officeStore.persistNow();
+        this.broadcastState();
+      }
+      await this.runLoop();
+    })();
+
+    return {
+      started: true,
+      alreadyRunning: false,
+      predictedProducts: initialPreview,
+      message: needsResearchFirst
+        ? `Sedang memindai & memproses ${count} produk teratas Etalase TikTok (${state.config.videoDurationSec}s + Keranjang Kuning).`
+        : `Memulai ${initialPreview.length || count} produk teratas (${state.config.videoDurationSec}s + Keranjang Kuning).`,
+    };
   }
 
   public pauseBatch() {
@@ -349,10 +539,12 @@ class OfficeOrchestrator {
   public stopBatch() {
     const state = officeStore.getState();
     this.stopRequested = true;
+    this.priorityProductQueue = [];
     state.isPaused = false;
     state.isRunningBatch = false;
     state.activeBatchRemaining = 0;
     state.activeJobId = null;
+    state.batchStatusLabel = 'Batch dihentikan oleh pengguna';
     (Object.keys(state.agents) as AgentId[]).forEach((id) => {
       state.agents[id].status = 'idle';
     });
@@ -367,9 +559,14 @@ class OfficeOrchestrator {
   public resetDailyCounters() {
     const state = officeStore.getState();
     this.stopRequested = true;
+    this.priorityProductQueue = [];
     state.isRunningBatch = false;
     state.isPaused = false;
     state.activeBatchRemaining = 0;
+    state.activeBatchTotal = 0;
+    state.activeBatchProcessed = 0;
+    state.batchProgressPercent = 0;
+    state.batchStatusLabel = '';
     state.activeJobId = null;
     state.metrics = createInitialMetrics();
     state.jobs = [];
@@ -439,6 +636,7 @@ class OfficeOrchestrator {
 
         state.activeBatchRemaining -= 1;
         await this.executeSingleVideoCycle(batchIndex === 0);
+        state.activeBatchProcessed = (state.activeBatchProcessed ?? 0) + 1;
         batchIndex += 1;
 
         if (this.stopRequested) break;
@@ -449,6 +647,13 @@ class OfficeOrchestrator {
       this.loopRunning = false;
       state.isRunningBatch = false;
       state.activeJobId = null;
+      const total = Math.max(1, state.activeBatchTotal ?? 0);
+      const processed = state.activeBatchProcessed ?? 0;
+      const latestJob = state.jobs[0];
+      if (!this.stopRequested && latestJob?.status !== 'failed' && processed >= total && total > 0) {
+        state.batchProgressPercent = 100;
+        state.batchStatusLabel = `Batch ${processed}/${total} video selesai 100%`;
+      }
       (Object.keys(state.agents) as AgentId[]).forEach((id) => {
         state.agents[id].status = 'idle';
       });
@@ -523,6 +728,8 @@ class OfficeOrchestrator {
     job.status = 'failed';
     job.currentAgent = null;
     job.errorMessage = errorMessage;
+    job.progressStageLabel = `Gagal (${job.progressPercent ?? 0}%): ${reminderTitle}`;
+    state.batchStatusLabel = `Terhenti di #${job.cycleNumber} (${job.progressPercent ?? 0}%): ${reminderTitle}`;
     state.metrics.videosFailed += 1;
     state.activeBatchRemaining = 0;
     state.isRunningBatch = false;
@@ -741,6 +948,23 @@ class OfficeOrchestrator {
       }
     }
 
+    const initialDimCm = normalizeDimensionsCm(
+      product.dimensionsCm ||
+        extractDimensionsCm(
+          `${product.productName} ${matchedShowcaseTitle ?? ''} ${product.sellingPoints?.join(' ') ?? ''}`
+        )
+    );
+    const initialSkill = detectSkillForProduct(
+      { ...product, tiktokShowcaseTitle: matchedShowcaseTitle, dimensionsCm: initialDimCm },
+      state.config.preferredSkillType ?? 'auto'
+    );
+    if (initialDimCm && !product.dimensionsCm) {
+      product.dimensionsCm = initialDimCm;
+    }
+    if (initialSkill === 'prompt-affliate-furniture' && product.skillType !== 'furniture') {
+      product.skillType = 'furniture';
+    }
+
     const activeModelPath = product.modelImagePath || state.config.defaultModelImagePath || '';
     const activeModelUrl = product.modelImageUrl || state.config.defaultModelImageUrl || '';
     const job: VideoJob = {
@@ -753,8 +977,8 @@ class OfficeOrchestrator {
       priceIdr: product.priceIdr,
       commissionPercent: product.commissionPercent,
       trendScore: product.trendScore,
-      skillUsed: detectSkillForProduct(product, state.config.preferredSkillType ?? 'auto'),
-      dimensionsCm: product.dimensionsCm,
+      skillUsed: initialSkill,
+      dimensionsCm: initialDimCm,
       productUrl: product.productUrl,
       tiktokProductId: matchedShowcaseId,
       tiktokShowcaseTitle: matchedShowcaseTitle,
@@ -763,6 +987,10 @@ class OfficeOrchestrator {
       productImageUrl: product.productImageUrl,
       modelImagePath: activeModelPath || undefined,
       modelImageUrl: activeModelUrl || undefined,
+      yellowBasketStatus: undefined,
+      requireYellowBasket: state.config.requireYellowBasket !== false,
+      progressPercent: 5,
+      progressStageLabel: `Memulai analisis produk (${product.productName})...`,
       status: 'analyzing',
       currentAgent: 'analisis',
       generationAttempts: 0,
@@ -800,6 +1028,7 @@ class OfficeOrchestrator {
     // =========================================================================
     // STAGE 1: AGEN ANALISIS (TikTok Product Analysis via MCP) ~3,000 - 5,000 tokens
     // =========================================================================
+    this.updateJobProgress(job.id, 8, `[${floorLabel}] Analisis TikTok & Etalase: ${product.productName}`);
     this.setAgentStatus('analisis', 'mcp_call', `[${floorLabel}] Analisis TikTok: ${product.productName}`, 1200);
     this.emitEvent({
       type: 'packet_transfer',
@@ -834,9 +1063,10 @@ class OfficeOrchestrator {
         }>('shopee-tiktok-mcp', 'analyze_tiktok_product', {
           productId: product.id,
           productName: product.productName,
+          tiktokShowcaseTitle: matchedShowcaseTitle,
           category: product.category,
           productUrl: product.productUrl,
-          dimensionsCm: product.dimensionsCm,
+          dimensionsCm: job.dimensionsCm,
           priceIdr: product.priceIdr,
           sellingPoints: product.sellingPoints,
           skillType: product.skillType ?? state.config.preferredSkillType ?? 'auto',
@@ -847,8 +1077,19 @@ class OfficeOrchestrator {
           if (analRes.data.productName) job.productName = analRes.data.productName;
           if (analRes.data.category) job.category = analRes.data.category;
           if (analRes.data.priceIdr) job.priceIdr = analRes.data.priceIdr;
-          if (analRes.data.dimensionsCm) job.dimensionsCm = analRes.data.dimensionsCm;
-          if (analRes.data.recommendedSkill) job.skillUsed = analRes.data.recommendedSkill;
+          if (analRes.data.dimensionsCm) {
+            const normDim = normalizeDimensionsCm(analRes.data.dimensionsCm);
+            if (normDim) {
+              job.dimensionsCm = normDim;
+              product.dimensionsCm = normDim;
+            }
+          }
+          if (analRes.data.recommendedSkill) {
+            job.skillUsed = analRes.data.recommendedSkill;
+            if (analRes.data.recommendedSkill === 'prompt-affliate-furniture') {
+              product.skillType = 'furniture';
+            }
+          }
           if (analRes.data.tiktokProductQuery && !product.tiktokProductQuery) {
             job.tiktokProductQuery = analRes.data.tiktokProductQuery;
           }
@@ -872,6 +1113,7 @@ class OfficeOrchestrator {
 
     await this.delay(1400);
     if (this.stopRequested) return;
+    this.updateJobProgress(job.id, 18, 'Menyusun brief produk & skill terpilih...');
 
     let analisisTokens = randInt(state.agents.analisis.tokenRangeMin, state.agents.analisis.tokenRangeMax);
     if (useLiveLlm) {
@@ -922,6 +1164,7 @@ class OfficeOrchestrator {
     // =========================================================================
     job.status = 'scripting';
     job.currentAgent = 'editor';
+    this.updateJobProgress(job.id, 22, `Meracik storyboard 12-panel (${state.config.videoDurationSec || 10}s)...`);
     const activeSkillId =
       job.skillUsed === 'prompt-affliate-furniture'
         ? 'skill-prompt-affiliate-furniture'
@@ -940,17 +1183,31 @@ class OfficeOrchestrator {
     await this.delay(1500);
     if (this.stopRequested) return;
 
+    const effectiveSellingPoints = [...product.sellingPoints];
+    if (
+      job.skillUsed === 'prompt-affliate-furniture' &&
+      job.dimensionsCm &&
+      !effectiveSellingPoints.some((pt) => /\bcm\b/i.test(pt))
+    ) {
+      effectiveSellingPoints.unshift(`Ukuran detail ${job.dimensionsCm}`);
+    }
+
     const effectiveProduct: ProductSeed = {
       ...product,
       productName: job.productName,
+      tiktokShowcaseTitle: matchedShowcaseTitle,
       category: job.category,
       priceIdr: job.priceIdr,
       dimensionsCm: job.dimensionsCm,
+      sellingPoints: effectiveSellingPoints,
     };
 
     const designPkg = await buildSkillDesignPackage({
       product: effectiveProduct,
-      preferredSkill: product.skillType ?? state.config.preferredSkillType ?? 'auto',
+      preferredSkill:
+        job.skillUsed === 'prompt-affliate-furniture'
+          ? 'furniture'
+          : product.skillType ?? state.config.preferredSkillType ?? 'auto',
       modelDescription:
         state.config.defaultModelDescription ||
         'wanita muda Indonesia usia awal 20-an berambut sebahu natural dengan atasan pastel di ruangan estetik cerah',
@@ -994,11 +1251,18 @@ class OfficeOrchestrator {
 
     // Call Google Flow / Veo (Real Engine OR Simulation)
     job.status = 'generating_video';
+    this.updateJobProgress(
+      job.id,
+      31,
+      useRealVideo
+        ? `Menyiapkan render ${state.config.videoDurationSec || 10}s di ${state.config.videoEngine}...`
+        : `Simulasi render Google Flow ${state.config.videoDurationSec || 10}s...`
+    );
     this.setAgentStatus(
       'editor',
       'mcp_call',
       useRealVideo
-        ? `Render MP4 Nyata (${state.config.videoEngine})`
+        ? `Render MP4 ${state.config.videoDurationSec || 10}s (${state.config.videoEngine})`
         : 'Render Google Flow 10s (Pool Rotation)'
     );
 
@@ -1072,6 +1336,7 @@ class OfficeOrchestrator {
               dimensionsCm: job.dimensionsCm,
               videoEngine: state.config.videoEngine,
               veoModel: state.config.veoModel,
+              videoDurationSec: state.config.videoDurationSec || 10,
               sharedBrowserProfile: state.config.sharedBrowserProfile,
               geminiApiKey: state.config.geminiApiKey,
               defaultModelImagePath: state.config.defaultModelImagePath,
@@ -1095,7 +1360,7 @@ class OfficeOrchestrator {
               publicUrl: mcpRes.data.videoUrl,
               filePath: mcpRes.data.videoFilePath,
               providerLabel: mcpRes.data.providerLabel || `MCP Google Flow (${account.label})`,
-              durationSec: mcpRes.data.durationSec || 8,
+              durationSec: mcpRes.data.durationSec || state.config.videoDurationSec || 10,
               promptUsed: visualPrompt,
             };
           } else {
@@ -1104,6 +1369,9 @@ class OfficeOrchestrator {
               account,
               config: state.config,
               isStopped: () => this.stopRequested,
+              onProgress: (pct, label) => {
+                this.updateJobProgress(job.id, pct, label);
+              },
             });
             this.bumpMcpMetric('google-flow-mcp', Date.now() - startedAt);
           }
@@ -1113,6 +1381,7 @@ class OfficeOrchestrator {
           job.videoProviderUsed = videoRes.providerLabel;
           job.durationSec = videoRes.durationSec;
           job.flowAccountUsed = account.label;
+          this.updateJobProgress(job.id, 72, `Video MP4 ${videoRes.durationSec}s siap untuk diunggah`);
 
           account.usedToday += 1;
           account.lastUsedAt = new Date().toISOString();
@@ -1228,6 +1497,7 @@ class OfficeOrchestrator {
         job.flowAccountUsed = account.label;
         state.metrics.flowGenerationsTotal += 1;
         this.bumpMcpMetric('google-flow-mcp', randInt(1500, 2300));
+        this.updateJobProgress(job.id, attempt === 1 ? 48 : 62, `Simulasi render Flow ${state.config.videoDurationSec || 10}s (#${attempt})...`);
         await this.delay(2400);
         if (this.stopRequested) return;
 
@@ -1287,7 +1557,8 @@ class OfficeOrchestrator {
     state.agents.editor.currentContextTokens += Math.max(0, editorTokens - skillTokenWeight);
     state.agents.editor.cyclesCompletedToday += 1;
     state.metrics.tokensByAgent.editor += editorTokens;
-    this.setAgentStatus('editor', 'idle', 'Video 10s siap di-upload');
+    this.setAgentStatus('editor', 'idle', `Video ${job.durationSec}s siap di-upload`);
+    this.updateJobProgress(job.id, 73, `Video ${job.durationSec}s siap dikirim ke Agen Upload`);
 
     // Handoff Editor -> Upload
     this.emitEvent({
@@ -1349,6 +1620,13 @@ class OfficeOrchestrator {
 
       if (useRealUpload && state.config.realTimeUploadDelay) {
         const okWait = await this.waitInterruptibleSeconds(jitterSec, (rem) => {
+          const waitFrac = jitterSec > 0 ? (jitterSec - rem) / jitterSec : 1;
+          const waitPct = Math.round(73 + waitFrac * 3);
+          job.progressPercent = waitPct;
+          job.progressStageLabel = `Jeda aman anti-shadowban ${rem}s (${chosenUploadAcc.handle})`;
+          const totalB = Math.max(1, state.activeBatchTotal ?? 1);
+          const procB = Math.min(totalB, state.activeBatchProcessed ?? 0);
+          state.batchProgressPercent = Math.min(100, Math.round(((procB + waitPct / 100) / totalB) * 100));
           state.agents.upload.currentTask = `Jeda aman anti-shadowban ${rem}s (${chosenUploadAcc.handle})`;
           this.broadcastState();
         });
@@ -1357,12 +1635,14 @@ class OfficeOrchestrator {
           return;
         }
       } else {
+        this.updateJobProgress(job.id, 75, `Jeda simulasi anti-shadowban (${chosenUploadAcc.handle})...`);
         await this.delay(1600);
         if (this.stopRequested) return;
       }
     }
 
     job.status = 'uploading';
+    this.updateJobProgress(job.id, 76, `Mengunggah ke TikTok Studio & Keranjang Kuning (${chosenUploadAcc.handle})...`);
     this.setAgentStatus('upload', 'mcp_call', `Posting ke ${chosenUploadAcc.handle}`);
 
     this.emitEvent({
@@ -1426,6 +1706,7 @@ class OfficeOrchestrator {
             tiktokProductId: job.tiktokProductId,
             tiktokShowcaseTitle: job.tiktokShowcaseTitle,
             tiktokProductQuery: job.tiktokProductQuery || job.productName,
+            requireYellowBasket: job.requireYellowBasket,
             hashtags: job.hashtags.slice(0, 5),
             caption: job.caption,
             tiktokUploadEngine: state.config.tiktokUploadEngine,
@@ -1454,6 +1735,9 @@ class OfficeOrchestrator {
             job,
             account: chosenUploadAcc,
             config: state.config,
+            onProgress: (pct, label) => {
+              this.updateJobProgress(job.id, pct, label);
+            },
           });
           this.bumpMcpMetric('affiliate-upload-mcp', Date.now() - upStart);
         }
@@ -1485,8 +1769,13 @@ class OfficeOrchestrator {
       }
     } else {
       this.bumpMcpMetric('affiliate-upload-mcp', randInt(480, 820));
+      this.updateJobProgress(job.id, 86, `Simulasi upload + tautkan keranjang kuning (${chosenUploadAcc.handle})...`);
       await this.delay(1400);
       if (this.stopRequested) return;
+      if (job.requireYellowBasket || state.config.requireYellowBasket !== false) {
+        job.yellowBasketStatus = 'attached';
+        job.yellowBasketDetail = `Keranjang kuning simulasi tertaut (${job.productName})`;
+      }
       this.appendJobLog(
         job,
         'upload',
@@ -1523,6 +1812,7 @@ class OfficeOrchestrator {
     // =========================================================================
     job.status = 'qa_reset';
     job.currentAgent = 'manajer';
+    this.updateJobProgress(job.id, 97, `QA & reset memory siklus #${cycleNumber}...`);
     const manajerTokens = randInt(state.agents.manajer.tokenRangeMin, state.agents.manajer.tokenRangeMax);
     this.setAgentStatus('manajer', 'working', `QA siklus #${cycleNumber} & hitung biaya`, manajerTokens);
     await this.delay(1100);
@@ -1584,6 +1874,34 @@ class OfficeOrchestrator {
     job.status = 'completed';
     job.currentAgent = null;
     job.completedAt = new Date().toISOString();
+    job.progressPercent = 100;
+    job.progressStageLabel = job.yellowBasketStatus === 'attached'
+      ? `Selesai 100% · Video ${job.durationSec}s + Keranjang Kuning`
+      : `Selesai 100% · Video ${job.durationSec}s`;
+
+    // Automatically prune old uploaded/excess videos to keep storage compact (default max 5 MP4s)
+    const pruneResult = pruneStoredVideos(state);
+    if (pruneResult.deletedFiles.length > 0) {
+      const freedMb = (pruneResult.freedBytes / (1024 * 1024)).toFixed(1);
+      const maxKeep = state.config.maxSavedUploadedVideos ?? 5;
+      this.appendJobLog(
+        job,
+        'system',
+        'info',
+        `Hemat Storage: ${pruneResult.deletedFiles.length} file video lama dihapus otomatis (${freedMb} MB dibebaskan, maks. ${maxKeep} MP4 terbaru disimpan).`
+      );
+      this.emitEvent({
+        type: 'state_sync',
+        floor: job.targetPlatform,
+        fromNode: 'manajer',
+        fromWorkerId: wId('manajer'),
+        color: '#0284c7',
+        label: `[Storage] Hapus ${pruneResult.deletedFiles.length} video lama (${freedMb} MB)`,
+        detail: `Maksimal ${maxKeep} MP4 terbaru disimpan setelah upload (${pruneResult.keptMp4Files.length} MP4 tersisa).`,
+        jobId: job.id,
+      });
+    }
+
     this.setAgentStatus('manajer', 'idle', `Target ${state.metrics.videosCompleted}/${state.config.targetVideosPerDay} video tercapai`);
 
     this.emitEvent({
@@ -1645,6 +1963,36 @@ class OfficeOrchestrator {
     state.activeFloor = null;
     officeStore.scheduleSave();
     this.broadcastState();
+  }
+
+  public pruneVideosNow(
+    opts?: number | { maxKeep?: number; clearScreenshots?: boolean; keepConfigLimit?: boolean }
+  ) {
+    const state = officeStore.getState();
+    const maxKeep = typeof opts === 'number' ? opts : opts?.maxKeep;
+    const clearScreenshots = typeof opts === 'object' ? Boolean(opts?.clearScreenshots) : false;
+    const keepConfigLimit = typeof opts === 'object' ? Boolean(opts?.keepConfigLimit) : false;
+
+    if (!keepConfigLimit && typeof maxKeep === 'number' && Number.isFinite(maxKeep)) {
+      state.config.maxSavedUploadedVideos = Math.max(0, Math.min(50, Math.round(maxKeep)));
+    }
+    const result = pruneStoredVideos(state, {
+      overrideMaxKeep: maxKeep,
+      clearScreenshots,
+    });
+    if (result.deletedFiles.length > 0) {
+      const freedMb = (result.freedBytes / (1024 * 1024)).toFixed(1);
+      this.emitEvent({
+        type: 'state_sync',
+        fromNode: 'manajer',
+        color: '#0284c7',
+        label: `[Storage] Dibersihkan ${result.deletedFiles.length} file (${freedMb} MB)`,
+        detail: `Tersisa ${result.keptMp4Files.length} MP4 (aturan otomatis maks ${state.config.maxSavedUploadedVideos ?? 5}).`,
+      });
+    }
+    officeStore.persistNow();
+    this.broadcastState();
+    return result;
   }
 }
 
