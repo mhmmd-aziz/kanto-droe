@@ -363,6 +363,18 @@ export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
                         {ttProf?.hasSession ? 'Chrome Siap' : 'Belum Login'}
                       </span>
                     )}
+                    {acc.platform === 'tiktok' && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-mono ${
+                          acc.telegramGroupLabel || acc.telegramChatId
+                            ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                            : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                        }`}
+                      >
+                        {acc.telegramGroupLabel ||
+                          (acc.telegramChatId ? `TG ${acc.telegramChatId}` : 'TG Belum Set')}
+                      </span>
+                    )}
                   </div>
                   <label htmlFor={`enable-up-${acc.id}`} className="sr-only">
                     Aktifkan akun {acc.handle}
@@ -408,6 +420,41 @@ export const McpPoolTab: React.FC<McpPoolTabProps> = ({ state }) => {
                       <option value="draft">Draft</option>
                       <option value="publish">Post Langsung</option>
                     </select>
+                    {(state.telegramGroups ?? []).length > 0 && (
+                      <select
+                        aria-label={`Grup Telegram untuk ${acc.handle}`}
+                        value={acc.telegramGroupId || ''}
+                        onChange={(e) => {
+                          const g = (state.telegramGroups ?? []).find((x) => x.id === e.target.value);
+                          void apiRequest(`/api/upload-accounts/${acc.id}`, {
+                            method: 'PATCH',
+                            body: JSON.stringify(
+                              g
+                                ? {
+                                    telegramGroupId: g.id,
+                                    telegramChatId: g.chatId,
+                                    telegramTopicId: g.topicId,
+                                    telegramGroupLabel: g.label,
+                                  }
+                                : {
+                                    telegramGroupId: '',
+                                    telegramChatId: '',
+                                    telegramTopicId: '',
+                                    telegramGroupLabel: '',
+                                  }
+                            ),
+                          });
+                        }}
+                        className="min-h-[28px] max-w-[160px] rounded border border-[#e2ddd3] bg-[#f6f4ef] px-1.5 py-0.5 text-[11px] text-[#141413] dark:border-[#2d2a26] dark:bg-[#111110] dark:text-[#f4f2ed]"
+                      >
+                        <option value="">-- Grup Telegram --</option>
+                        {(state.telegramGroups ?? []).map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 )}
 

@@ -17,26 +17,25 @@ function getGeminiCandidateModels(modelId: ModelId): string[] {
     case 'gemini-3-flash':
       return [
         'gemini-3-flash-preview',
-        'gemini-3.8-flash',
-        'gemini-3.7-flash',
-        'gemini-flash-latest',
         'gemini-3.5-flash',
+        'gemini-2.5-flash',
+        'gemini-flash-latest',
+        'gemini-3.5-flash-lite',
       ];
     case 'gemini-2.5-pro':
       return [
         'gemini-3.1-pro-preview',
         'gemini-pro-latest',
-        'gemini-3-flash-preview',
         'gemini-2.5-pro',
+        'gemini-3-flash-preview',
       ];
     case 'gemini-2.5-flash':
     default:
       return [
-        'gemini-3-flash-preview',
-        'gemini-3.8-flash',
-        'gemini-3.7-flash',
-        'gemini-flash-latest',
         'gemini-2.5-flash',
+        'gemini-3-flash-preview',
+        'gemini-flash-latest',
+        'gemini-3.5-flash-lite',
       ];
   }
 }
@@ -101,6 +100,8 @@ export async function callLiveLlmIfConfigured(params: {
   userPrompt: string;
   history?: LiveLlmTurn[];
   imagePaths?: string[];
+  jsonMode?: boolean;
+  maxOutputTokens?: number;
   geminiApiKey?: string;
   anthropicApiKey?: string;
 }): Promise<LiveLlmResult | null> {
@@ -140,7 +141,11 @@ export async function callLiveLlmIfConfigured(params: {
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: params.systemPrompt }] },
               contents: geminiContents,
-              generationConfig: { temperature: 0.6, maxOutputTokens: 4096 },
+              generationConfig: {
+                temperature: params.jsonMode ? 0.35 : 0.6,
+                maxOutputTokens: params.maxOutputTokens ?? (params.jsonMode ? 8192 : 4096),
+                ...(params.jsonMode ? { responseMimeType: 'application/json' } : {}),
+              },
             }),
           }
         );
@@ -229,7 +234,7 @@ export async function callLiveLlmIfConfigured(params: {
         },
         body: JSON.stringify({
           model: apiModel,
-          max_tokens: 1600,
+          max_tokens: params.maxOutputTokens ?? (params.jsonMode ? 3200 : 1600),
           system: params.systemPrompt,
           messages: anthropicMsgs,
         }),

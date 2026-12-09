@@ -13,6 +13,7 @@
     "mcp:shopee-tiktok": "tsx mcp-servers/shopee-tiktok-mcp.ts",
     "mcp:google-flow": "tsx mcp-servers/google-flow-mcp.ts",
     "mcp:affiliate-upload": "tsx mcp-servers/affiliate-upload-mcp.ts",
+    "mcp:telegram": "tsx mcp-servers/telegram-mcp.ts",
     "mcp:office-manager": "tsx mcp-servers/office-manager-mcp.ts"
   },
   "dependencies": {

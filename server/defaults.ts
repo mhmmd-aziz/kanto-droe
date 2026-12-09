@@ -9,6 +9,7 @@ import type {
   OfficeRuntimeState,
   ProductSeed,
   SkillDefinition,
+  TelegramAccount,
   UploadAccount,
 } from '../shared/types';
 
@@ -38,8 +39,9 @@ description: Otomatis membuat gambar storyboard 12 panel dan prompt video iklan 
 ---
 PERAN UTAMA: Creative Director & AI Prompt Engineer spesialis iklan pendek TikTok Affiliate produk furniture dan perlengkapan rumah menggunakan DUA FOTO (FOTO PRODUK dan FOTO MODEL).
 
-LANGKAH 1: ANALISIS VISUAL PRODUK & MODEL
-- Identifikasi nama, jenis, warna, material, ukuran P x L x T dalam cm, kekokohan, dan skenario pemakaian model di ruangan estetik.
+LANGKAH 1: ANALISIS VISUAL PRODUK & MODEL + KEPATUHAN TIKTOK SHOP AFFILIATE
+- Identifikasi GAMBAR 1 (FOTO MODEL): kunci 100% wajah, struktur mata/hidung/bibir, warna kulit, gaya rambut/hijab, dan proporsi tubuh model. Dilarang mengubah identitas wajah model atau mencampurnya dengan wajah orang lain.
+- Identifikasi GAMBAR 2 (FOTO PRODUK): kunci bentuk fisik, warna asli, motif/pola, material, sambungan/fitur fisik, dan ukuran P x L x T dalam cm agar 100% cocok dengan etalase Keranjang Kuning (anti pelanggaran Product-Video Mismatch). Jika di foto produk ada orang lain, abaikan orangnya dan ambil PRODUKNYA SAJA.
 
 LANGKAH 2: STORYBOARD 12-PANEL (10 DETIK)
 - Panel 1 (0-0.8s): Scene 1 - Hook | Model menunjukkan produk dengan antusias + SFX: Whoosh!
@@ -48,21 +50,24 @@ LANGKAH 2: STORYBOARD 12-PANEL (10 DETIK)
 - Panel 4 (2.5-3.3s): Scene 4 - Penggunaan Nyata menata barang estetik + SFX: Ding!
 - Panel 5 (3.3-4.2s): Scene 5 - Daya Tahan Material close-up tangan menguji kekokohan + SFX: Click/Stretch!
 - Panel 6 (4.2-5.0s): Scene 6 - Kemudahan Perawatan/Roda/Lipat + SFX: Splash/Swoosh!
-- Panel 7 (5.0-5.8s): Scene 7 - Bukti Nyata Before-After ruangan rapi + SFX: Ting!
+- Panel 7 (5.0-5.8s): Scene 7 - Bukti Nyata Before-After ruangan rapi (realistis tanpa rekayasa berlebihan) + SFX: Ting!
 - Panel 8 (5.8-6.7s): Scene 8 - Kepraktisan & Hemat Tempat + SFX: Whoosh/Klik!
-- Panel 9 (6.7-7.5s): Scene 9 - Estetika & Nilai Ekonomis + SFX: Ding!
+- Panel 9 (6.7-7.5s): Scene 9 - Estetika & Nilai Fungsional + SFX: Ding!
 - Panel 10 (7.5-8.3s): Scene 10 - Kelengkapan & pose jempol puas + SFX: Pop!
-- Panel 11 (8.3-9.2s): Scene 11 - Urgensi Promo Stok Terbatas + SFX: Whoosh!
+- Panel 11 (8.3-9.2s): Scene 11 - Sorotan Produk Penuh + Detail Fisik Jelas + SFX: Whoosh!
 - Panel 12 (9.2-10.0s): Scene 12 - Closing CTA Hero Shot Klik Keranjang Kuning + Ding!
 
-LANGKAH 3: BLOK KODE #1 PROMPT VIDEO (PADAT 10 DETIK, ANTI-GRID FRAME 0 & FULL INFORMASI)
+LANGKAH 3: BLOK KODE #1 PROMPT VIDEO (PADAT 10 DETIK, ANTI-GRID FRAME 0 & ANTI-PELANGGARAN TIKTOK)
 1. DILARANG MENYEBUT KATA "GRID", "KOLASE", "COLLAGE", "SPLIT-SCREEN", ATAU "STORYBOARD" di dalam teks Prompt Video Blok Kode #1. Buka langsung kamera live-action full-screen vertical 9:16 1080x1920 sejak detik 0.00.
-2. ALUR FULL NGOMONG 0.00-9.80 detik: total 22-26 kata Bahasa Indonesia padat informasi dibagi dalam 4 Act (2 baris subtitle sinkron per Act). Wajib sebutkan ukuran cm dan 2 keunggulan material/kekokohan di Act 2.
-3. DILARANG menyebut keranjang kuning sebelum detik 7.5! CTA "klik keranjang kuning sekarang" HANYA SATU KALI di penutup Act 4 (7.50-9.80s).
-4. Subtitle warna-warni (kuning cerah, biru elektrik, hijau neon, outline hitam tebal) tampil per baris pendek (3-4 kata) sinkron 100% dengan ucapan model.
+2. KONSISTENSI MODEL & PRODUK (WAJIB): Model wajib 100% identik dengan Foto Model (Gambar 1) dan produk wajib 100% identik bentuk, warna, serta materialnya dengan Foto Produk (Gambar 2). Pencahayaan siang natural bersih (tanpa filter warna gelap/ekstrem agar warna produk tidak melenceng dari Keranjang Kuning), produk tampil tajam minimal 80% durasi.
+3. KUALITAS & PANDUAN TIKTOK SHOP AFFILIATE (ANTI-PELANGGARAN):
+   - Dilarang menyebut harga angka ("Rp...") yang mudah berubah, klaim berlebihan ("100% ampuh", "termurah sedunia", "anti pecah selamanya"), atau urgensi palsu ("stok habis sekarang").
+   - Dilarang mengulang metrik riset ("Tren 7h", "Permintaan > Kreator", "Stok", "Komisi") di naskah maupun subtitle.
+   - Subtitle satu baris pendek (3-5 kata) berada di zona aman TikTok (62%-74% tinggi layar, tidak tertutup tombol kanan maupun keranjang kuning bawah), teks Bahasa Indonesia utuh tanpa terpotong di kata sambung.
+   - DILARANG menyebut keranjang kuning sebelum detik 7.5! CTA "klik keranjang kuning sekarang" HANYA SATU KALI di penutup Act 4 (7.50-9.80s).
 
 LANGKAH 4: BLOK KODE #2 CAPTION & TEPAT 5 HASHTAG
-- 1-2 kalimat caption natural mengarahkan ke keranjang kuning + tepat 5 hashtag relevan (#RacunTikTok #TikTokShop + 3 spesifik).`,
+- 1-2 kalimat caption natural jujur & informatif tanpa harga nominal mengarah ke keranjang kuning + tepat 5 hashtag relevan (#RacunTikTok #TikTokShop + 3 spesifik).`,
   },
   {
     id: 'skill-prompt-affiliate-bebas',
@@ -78,20 +83,26 @@ description: Otomatis membuat gambar storyboard 12 panel dan prompt video iklan 
 ---
 PERAN UTAMA: Creative Director & AI Prompt Engineer spesialis iklan pendek TikTok Affiliate e-commerce untuk berbagai jenis produk (produk bebas) menggunakan FOTO PRODUK dan FOTO MODEL.
 
-LANGKAH 1: ANALISIS VISUAL PRODUK DAN MODEL
-- Identifikasi nama, jenis, warna, fitur fisik, material, karakteristik visual model, dan aksi penggunaan nyata yang paling masuk akal sesuai jenis produk.
+LANGKAH 1: ANALISIS VISUAL PRODUK DAN MODEL + KEPATUHAN TIKTOK SHOP AFFILIATE
+- Identifikasi GAMBAR 1 (FOTO MODEL): kunci 100% wajah, bentuk mata/hidung/bibir, warna kulit, gaya rambut/hijab, dan proporsi tubuh model. Dilarang mengubah atau mengganti identitas wajah model.
+- Identifikasi GAMBAR 2 (FOTO PRODUK): kunci bentuk fisik, warna asli, motif/pola, bahan, detail komponen (kerah/lengan/tutup/label/tombol), dan ukuran agar 100% sama persis dengan etalase Keranjang Kuning (anti pelanggaran Product-Video Mismatch).
+- Khusus produk pakaian/fashion/dress/hijab: bila Gambar 2 menampilkan orang lain memakai produk, ABAIKAN orang di Gambar 2 tersebut dan pakaikan busana dari Gambar 2 ke atas tubuh & wajah asli model Gambar 1.
 
 LANGKAH 2: STORYBOARD 12-PANEL (10 DETIK)
-- Panel 1 (0-0.8s) Hook, Panel 2 (0.8-1.6s) Keunggulan Fisik, Panel 3 (1.6-2.5s) Variasi & Detail, Panel 4 (2.5-3.3s) Penggunaan Nyata, Panel 5 (3.3-4.2s) Daya Tahan Material, Panel 6 (4.2-5.0s) Kemudahan Perawatan/Fitur 2, Panel 7 (5.0-5.8s) Bukti Nyata Before-After, Panel 8 (5.8-6.7s) Kepraktisan, Panel 9 (6.7-7.5s) Estetika & Nilai, Panel 10 (7.5-8.3s) Kelengkapan, Panel 11 (8.3-9.2s) Urgensi Promo, Panel 12 (9.2-10.0s) Closing CTA Klik Keranjang Kuning.
+- Panel 1 (0-0.8s) Hook, Panel 2 (0.8-1.6s) Keunggulan Fisik, Panel 3 (1.6-2.5s) Variasi & Detail Motif/Tekstur, Panel 4 (2.5-3.3s) Penggunaan Nyata, Panel 5 (3.3-4.2s) Kualitas Material, Panel 6 (4.2-5.0s) Kemudahan Pemakaian/Fitur 2, Panel 7 (5.0-5.8s) Hasil Nyata Realistis, Panel 8 (5.8-6.7s) Kepraktisan Harian, Panel 9 (6.7-7.5s) Estetika Produk, Panel 10 (7.5-8.3s) Kelengkapan Produk, Panel 11 (8.3-9.2s) Detail Promo Keranjang, Panel 12 (9.2-10.0s) Closing CTA Klik Keranjang Kuning.
 
-LANGKAH 3: CANVAS 1 PROMPT VIDEO 10 DETIK (ANTI-GRID FRAME 0 & SUBTITLE PER BARIS)
+LANGKAH 3: CANVAS 1 PROMPT VIDEO 10 DETIK (ANTI-GRID FRAME 0 & ANTI-PELANGGARAN TIKTOK)
 1. DILARANG MENYEBUT KATA "GRID", "KOLASE", "COLLAGE", "SPLIT-SCREEN", ATAU "STORYBOARD" di teks Prompt Video! Mulai langsung dengan single continuous live-action camera 9:16 sejak 0.00s.
-2. Full dialog Bahasa Indonesia 22-26 kata padat informasi (~2.4 kata/detik) dipecah rata menjadi 4 Act, masing-masing 2 baris subtitle sinkron (3-4 kata per baris).
-3. DILARANG menyebut keranjang kuning sebelum detik 7.5; CTA "klik keranjang kuning sekarang" hanya satu kali di Act 4 (7.50-9.80s).
+2. WAJIB menjaga kemiripan identik model (Gambar 1) dan kemiripan fisik produk 1:1 (Gambar 2) di setiap frame dengan cahaya natural netral agar warna asli produk akurat.
+3. KUALITAS & PANDUAN TIKTOK SHOP AFFILIATE (ANTI-PELANGGARAN):
+   - Dilarang klaim berlebihan/tidak terbukti ("bikin langsing", "putih instan", "sembuh", "100% ampuh", "muat 100kg", "termurah sedunia"), dilarang menyebut harga nominal ("Rp..."), dan dilarang urgensi palsu ("stok habis sekarang").
+   - Dilarang memasukkan angka riset ("Tren 7h", "Permintaan > Kreator", "Stok", "Komisi") ke naskah atau subtitle.
+   - Subtitle satu baris pendek (3-5 kata utuh, tidak terpotong di kata sambung) di zona aman TikTok (62%-74% dari atas layar, bebas area keranjang kuning bawah & ikon kanan), sinkron 100% dengan ucapan.
+   - DILARANG menyebut keranjang kuning sebelum detik 7.5; CTA "klik keranjang kuning sekarang" hanya satu kali di Act 4 (7.50-9.80s).
 
 LANGKAH 4: CANVAS 2 JUDUL, CAPTION INTI & MAKSIMAL 5 HASHTAG
-- Judul singkat menarik (1 baris, maksimal 8 kata).
-- Caption inti singkat padat 1-2 kalimat mengarah ke keranjang kuning.
+- Judul singkat menarik (1 baris, maksimal 8 kata, bebas klaim berlebihan).
+- Caption inti jujur & informatif 1-2 kalimat tanpa harga nominal mengarah ke keranjang kuning.
 - Maksimal 5 hashtag TikTok relevan.`,
   },
   {
@@ -181,7 +192,7 @@ export const DEFAULT_AGENTS: Record<AgentId, AgentConfig> = {
     systemPrompt:
       'Anda adalah Agen Upload Affiliate. Periksa hasil render Google Flow, buat caption unik & hashtag relevan, lalu panggil Affiliate Upload MCP dengan random delay anti-shadowban.',
     skillIds: ['skill-anti-shadowban-upload'],
-    mcpServerIds: ['affiliate-upload-mcp'],
+    mcpServerIds: ['telegram-mcp', 'affiliate-upload-mcp'],
     memoryResetPerCycle: true,
     tokenRangeMin: 1200,
     tokenRangeMax: 1800,
@@ -479,6 +490,54 @@ export const DEFAULT_MCP_SERVERS: McpServerInfo[] = [
         description: 'Bersihkan context window seluruh agen setelah 1 video selesai.',
       },
     ],
+  },
+  {
+    id: 'telegram-mcp',
+    name: 'Telegram Multi-Account & Group MCP',
+    command: 'npx tsx mcp-servers/telegram-mcp.ts',
+    scriptPath: 'mcp-servers/telegram-mcp.ts',
+    transport: 'stdio',
+    connected: false,
+    lastError: null,
+    callsToday: 0,
+    errorsToday: 0,
+    avgLatencyMs: 680,
+    lastCalledAt: null,
+    tools: [
+      {
+        name: 'list_telegram_accounts',
+        description: 'Daftar semua akun Telegram (Chrome QR Web / Bot Token) & grup tujuan.',
+      },
+      {
+        name: 'discover_telegram_targets',
+        description: 'Deteksi grup/chat dari akun Telegram Web Chrome atau Bot Token.',
+      },
+      {
+        name: 'test_telegram_connection',
+        description: 'Kirim pesan uji koneksi ke chat/grup Telegram terpilih.',
+      },
+      {
+        name: 'send_affiliate_video_telegram',
+        description: 'Kirim MP4 resolusi tertinggi + salin caption & ID Keranjang Kuning ke Telegram.',
+      },
+    ],
+  },
+];
+
+export const DEFAULT_TELEGRAM_ACCOUNTS: TelegramAccount[] = [
+  {
+    id: 'tg-acc-1',
+    label: 'Telegram Utama',
+    authMode: process.env.TELEGRAM_BOT_TOKEN ? 'bot_token' : 'telegram_web',
+    profileDir: 'tg-acc-1',
+    botToken: process.env.TELEGRAM_BOT_TOKEN || '',
+    defaultTarget: 'Saved Messages',
+    sendAsDocument: true,
+    enabled: true,
+    sentToday: 0,
+    lastSentAt: null,
+    lastError: null,
+    status: process.env.TELEGRAM_BOT_TOKEN ? 'ready' : 'needs_login',
   },
 ];
 
@@ -824,6 +883,13 @@ export const DEFAULT_CONFIG: OfficeConfig = {
   platformMode: 'tiktok_only',
   videoEngine: 'simulation',
   tiktokUploadEngine: 'simulation',
+  deliveryMode: 'telegram',
+  telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || '',
+  telegramSendAsDocument: true,
+  selectedFlowAccountId: 'flow-01',
+  selectedUploadAccountId: 'tt-acc-1',
+  selectedTelegramAccountId: 'tg-acc-1',
+  selectedTelegramGroupId: '',
   veoModel: 'veo-3.1-fast-generate-001',
   tiktokPublishMode: 'draft',
   tiktokPrivacyLevel: 'SELF_ONLY',
@@ -886,6 +952,8 @@ export function createDefaultOfficeState(): OfficeRuntimeState {
     skills: structuredClone(DEFAULT_SKILLS),
     flowAccounts: structuredClone(DEFAULT_FLOW_ACCOUNTS),
     uploadAccounts: structuredClone(DEFAULT_UPLOAD_ACCOUNTS),
+    telegramAccounts: structuredClone(DEFAULT_TELEGRAM_ACCOUNTS),
+    telegramGroups: [],
     mcpServers: structuredClone(DEFAULT_MCP_SERVERS),
     productCatalog: structuredClone(DEFAULT_PRODUCT_CATALOG),
     jobs: [],
@@ -932,5 +1000,8 @@ export function createDefaultOfficeState(): OfficeRuntimeState {
     ],
     chatHistory: {},
     metrics: createInitialMetrics(),
+    productSnapshots: {},
+    researchCursor: 0,
+    lastTopProductIds: [],
   };
 }

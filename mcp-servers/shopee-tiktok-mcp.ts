@@ -4,8 +4,10 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import * as z from 'zod/v4';
 import { notifyOfficeUi, readOfficeState } from './shared-state';
+import { getBrowserProfileStatus, resolveTiktokProfileId } from '../server/providers/browserSession';
 import { detectSkillForProduct, extractDimensionsCm, normalizeDimensionsCm } from '../server/skillDesigner';
 import {
+  deduplicateProductCatalog,
   researchRealTikTokProducts,
   TiktokResearchError,
 } from '../server/providers/tiktokResearcher';
@@ -278,8 +280,14 @@ server.registerTool(
   },
   async ({ niche, limit, skipNotify }) => {
     const state = readOfficeState();
+    const tiktokAccs = state.uploadAccounts.filter((a) => a.enabled && a.platform === 'tiktok');
+    const chosenAcc =
+      tiktokAccs.find((a) => a.id === state.config.selectedUploadAccountId) ?? tiktokAccs[0];
     const acc =
-      state.uploadAccounts.find((a) => a.enabled && a.platform === 'tiktok') ??
+      (chosenAcc && getBrowserProfileStatus(resolveTiktokProfileId(chosenAcc, state.config)).tiktokLoggedIn
+        ? chosenAcc
+        : tiktokAccs.find((a) => getBrowserProfileStatus(resolveTiktokProfileId(a, state.config)).tiktokLoggedIn)) ??
+      chosenAcc ??
       state.uploadAccounts[0];
     if (!acc) {
       return {
@@ -294,22 +302,35 @@ server.registerTool(
     }
 
     try {
-      const existingNames = state.jobs
-        .filter((j) => j.status === 'completed')
-        .map((j) => j.productName);
+      const completedJobs = state.jobs.filter((j) => j.status === 'completed');
+      const existingNames = completedJobs.map((j) => j.productName);
+      const promotedProductIds = completedJobs
+        .map((j) => j.tiktokProductId || '')
+        .filter(Boolean);
+      const snapshots = state.productSnapshots ?? {};
+      const rotationStep = state.researchCursor ?? 0;
+
       const res = await researchRealTikTokProducts({
         account: acc,
         config: state.config,
         niche,
         existingProductNames: existingNames,
+        promotedProductIds,
+        lastTopProductIds: state.lastTopProductIds ?? [],
+        productSnapshots: snapshots,
+        rotationStep,
         limit,
       });
 
-      const nonSamples = state.productCatalog.filter(
-        (p) => p.researchSource !== 'sample' && !res.products.some((r) => r.productName === p.productName)
-      );
+      const nonSamples = state.productCatalog.filter((p) => p.researchSource !== 'sample');
       const samples = state.productCatalog.filter((p) => p.researchSource === 'sample');
-      state.productCatalog = [...res.products, ...nonSamples, ...samples].slice(0, 60);
+      state.productCatalog = deduplicateProductCatalog([...res.products, ...nonSamples, ...samples], state.jobs).slice(0, 60);
+      state.productSnapshots = snapshots;
+      state.researchCursor = rotationStep + 1;
+      state.lastTopProductIds = res.products
+        .slice(0, 6)
+        .map((p) => p.tiktokProductId || '')
+        .filter(Boolean);
       state.config.lastResearchedAt = new Date().toISOString();
       state.config.lastResearchSummary = `${res.products.length} produk asli dari ${res.sourceSummary}`;
       writeOfficeState(state);

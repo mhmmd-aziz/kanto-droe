@@ -1,12 +1,65 @@
 import fs from 'fs';
 import path from 'path';
-import { execFileSync, spawn } from 'child_process';
+import { execFile, execFileSync, spawn } from 'child_process';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 
 const PROFILES_ROOT = path.resolve(process.cwd(), 'data', 'browser-profiles');
 const activeLocks = new Map<string, Promise<unknown>>();
+const loginLaunchLocks = new Map<string, Promise<unknown>>();
 const openContexts = new Map<string, BrowserContext>();
 const nativeLoginWatchers = new Map<string, NodeJS.Timeout>();
+let cachedDesktopContext: { desktopName: string; isIsolatedDesktop: boolean } | null = null;
+
+/**
+ * Detect the active Win32 desktop name for this server process (e.g. "Default"
+ * for interactive user sessions vs "exebox-..." inside isolated sandboxes).
+ */
+export function getWindowsDesktopContext(): { desktopName: string; isIsolatedDesktop: boolean } {
+  if (cachedDesktopContext) return cachedDesktopContext;
+  if (process.platform !== 'win32') {
+    cachedDesktopContext = { desktopName: 'Default', isIsolatedDesktop: false };
+    return cachedDesktopContext;
+  }
+  try {
+    const ps = `
+      $code = 'using System; using System.Runtime.InteropServices; using System.Text; public class KantorDesk { [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint dwThreadId); [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId(); [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern bool GetUserObjectInformation(IntPtr hObj, int nIndex, StringBuilder pvInfo, uint nLength, out uint lpnLengthNeeded); public static string Name() { uint n; var sb = new StringBuilder(256); GetUserObjectInformation(GetThreadDesktop(GetCurrentThreadId()), 2, sb, 256, out n); return sb.ToString(); } }';
+      Add-Type -TypeDefinition $code -ErrorAction SilentlyContinue | Out-Null;
+      [KantorDesk]::Name()
+    `.replace(/\s+/g, ' ');
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], {
+      encoding: 'utf-8',
+      windowsHide: true,
+      timeout: 5000,
+    }).trim();
+    const desktopName = out || 'Default';
+    cachedDesktopContext = {
+      desktopName,
+      isIsolatedDesktop: desktopName.toLowerCase() !== 'default',
+    };
+  } catch {
+    cachedDesktopContext = { desktopName: 'Default', isIsolatedDesktop: false };
+  }
+  return cachedDesktopContext;
+}
+
+function resetCrashRecoveryFlag(profileDir: string): void {
+  const prefPath = path.join(profileDir, 'Default', 'Preferences');
+  if (!fs.existsSync(prefPath)) return;
+  try {
+    const raw = fs.readFileSync(prefPath, 'utf-8');
+    const parsed = JSON.parse(raw) as { profile?: { exit_type?: string; exited_cleanly?: boolean } };
+    if (
+      parsed.profile &&
+      (parsed.profile.exit_type === 'Crashed' || parsed.profile.exited_cleanly === false)
+    ) {
+      parsed.profile.exit_type = 'Normal';
+      parsed.profile.exited_cleanly = true;
+      fs.writeFileSync(prefPath, JSON.stringify(parsed), 'utf-8');
+    }
+  } catch {
+    // Non-fatal preference cleanup
+  }
+}
 
 export interface HumanGateCheck {
   gated: boolean;
@@ -18,6 +71,9 @@ export interface ProfileSessionStatus {
   exists: boolean;
   flowLoggedIn: boolean;
   tiktokLoggedIn: boolean;
+  tiktokHandle?: string | null;
+  telegramLoggedIn?: boolean;
+  telegramName?: string | null;
   isOpen: boolean;
   isLocked: boolean;
   checkedAt: string | null;
@@ -59,7 +115,20 @@ function getStatusFilePath(profileId: string): string {
 function isProfileDirLocked(profileId: string): boolean {
   const safeId = profileId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const lockFile = path.join(PROFILES_ROOT, safeId, 'lockfile');
-  return fs.existsSync(lockFile);
+  if (!fs.existsSync(lockFile)) return false;
+
+  // On Windows, native Chrome holds an exclusive OS file lock while open; if orphaned after clean exit, unlink it.
+  if (process.platform === 'win32') {
+    try {
+      const fd = fs.openSync(lockFile, 'r+');
+      fs.closeSync(fd);
+      fs.rmSync(lockFile, { force: true });
+      return false;
+    } catch {
+      return true;
+    }
+  }
+  return true;
 }
 
 export function getBrowserProfileStatus(profileId: string): ProfileSessionStatus {
@@ -69,6 +138,9 @@ export function getBrowserProfileStatus(profileId: string): ProfileSessionStatus
   const statusFile = path.join(dir, 'session-status.json');
   let flowLoggedIn = false;
   let tiktokLoggedIn = false;
+  let tiktokHandle: string | null = null;
+  let telegramLoggedIn = false;
+  let telegramName: string | null = null;
   let checkedAt: string | null = null;
 
   if (fs.existsSync(statusFile)) {
@@ -76,6 +148,9 @@ export function getBrowserProfileStatus(profileId: string): ProfileSessionStatus
       const parsed = JSON.parse(fs.readFileSync(statusFile, 'utf-8')) as Partial<ProfileSessionStatus>;
       flowLoggedIn = Boolean(parsed.flowLoggedIn);
       tiktokLoggedIn = Boolean(parsed.tiktokLoggedIn);
+      tiktokHandle = typeof parsed.tiktokHandle === 'string' ? parsed.tiktokHandle : null;
+      telegramLoggedIn = Boolean(parsed.telegramLoggedIn);
+      telegramName = typeof parsed.telegramName === 'string' ? parsed.telegramName : null;
       checkedAt = parsed.checkedAt ?? null;
     } catch {
       // ignore corrupted status file
@@ -86,6 +161,9 @@ export function getBrowserProfileStatus(profileId: string): ProfileSessionStatus
     exists,
     flowLoggedIn,
     tiktokLoggedIn,
+    tiktokHandle,
+    telegramLoggedIn,
+    telegramName,
     isOpen: openContexts.has(profileId) || nativeLoginWatchers.has(profileId),
     isLocked: isProfileDirLocked(profileId),
     checkedAt,
@@ -94,7 +172,11 @@ export function getBrowserProfileStatus(profileId: string): ProfileSessionStatus
 
 export function hasSavedBrowserProfile(profileId: string): boolean {
   const st = getBrowserProfileStatus(profileId);
-  return st.flowLoggedIn || st.tiktokLoggedIn;
+  return st.flowLoggedIn || st.tiktokLoggedIn || Boolean(st.telegramLoggedIn);
+}
+
+export function resolveTelegramProfileId(account: { id: string; profileDir?: string }): string {
+  return account.profileDir || account.id;
 }
 
 export function resolveFlowProfileId(
@@ -112,14 +194,11 @@ export function resolveTiktokProfileId(
   account: { id: string; profileDir?: string },
   config?: { sharedBrowserProfile?: boolean }
 ): string {
-  if (config?.sharedBrowserProfile !== false) {
-    return 'flow-01';
-  }
   const ownId = account.profileDir || account.id;
-  if (getBrowserProfileStatus(ownId).tiktokLoggedIn) {
+  if (getBrowserProfileStatus(ownId).tiktokLoggedIn || account.id !== 'tt-acc-1') {
     return ownId;
   }
-  if (getBrowserProfileStatus('flow-01').tiktokLoggedIn) {
+  if (config?.sharedBrowserProfile !== false && getBrowserProfileStatus('flow-01').tiktokLoggedIn) {
     return 'flow-01';
   }
   return ownId;
@@ -130,7 +209,7 @@ export function resolveTiktokProfileId(
  * only that platform's auth cookies and origin storage (keeping the other platform intact).
  */
 export async function logoutBrowserProfile(params: {
-  kind: 'flow' | 'tiktok' | 'both';
+  kind: 'flow' | 'tiktok' | 'telegram' | 'both';
   profileId: string;
 }): Promise<ProfileSessionStatus> {
   const { kind, profileId } = params;
@@ -158,6 +237,8 @@ export async function logoutBrowserProfile(params: {
       await context.clearCookies({ domain: /google\.com|labs\.google|flow\.google|googleusercontent\.com/i });
     } else if (kind === 'tiktok') {
       await context.clearCookies({ domain: /tiktok\.com|tiktokv\.com|bytedance\.com/i });
+    } else if (kind === 'telegram') {
+      await context.clearCookies({ domain: /telegram\.org|telegram\.me|t\.me/i });
     }
 
     if (cdp) {
@@ -167,6 +248,9 @@ export async function logoutBrowserProfile(params: {
       }
       if (kind === 'tiktok' || kind === 'both') {
         originsToClear.push('https://www.tiktok.com', 'https://tiktok.com');
+      }
+      if (kind === 'telegram' || kind === 'both') {
+        originsToClear.push('https://web.telegram.org', 'https://telegram.org');
       }
       for (const origin of originsToClear) {
         await cdp
@@ -193,21 +277,28 @@ export async function inspectContextAuthCookies(
       'https://flow.google.com',
       'https://labs.google',
       'https://accounts.google.com',
+      'https://www.google.com',
       'https://google.com',
       'https://www.tiktok.com',
       'https://tiktok.com',
+      'https://web.telegram.org',
     ])
     .catch(() => []);
 
   const flowLoggedIn = cookies.some(
     (c) =>
-      (c.domain.includes('google.com') || c.domain.includes('labs.google')) &&
+      (c.domain.includes('google.com') ||
+        c.domain.includes('flow.google') ||
+        c.domain.includes('labs.google')) &&
       [
         'SID',
         '__Secure-1PSID',
         '__Secure-3PSID',
+        '__Secure-1PSIDTS',
+        '__Secure-3PSIDTS',
         'SAPISID',
         'APISID',
+        'OSID',
         '__Secure-next-auth.session-token',
         'next-auth.session-token',
       ].includes(c.name) &&
@@ -221,10 +312,72 @@ export async function inspectContextAuthCookies(
       Boolean(c.value)
   );
 
+  let telegramLoggedIn = cookies.some(
+    (c) => c.domain.includes('telegram.org') && ['stel_ssid', 'stel_token'].includes(c.name) && Boolean(c.value)
+  );
+
+  if (!telegramLoggedIn) {
+    try {
+      const storage = await context.storageState().catch(() => null);
+      if (storage?.origins) {
+        telegramLoggedIn = storage.origins.some(
+          (o) =>
+            o.origin.includes('web.telegram.org') &&
+            o.localStorage.some((kv) => {
+              if (!kv.value || kv.value === 'null' || kv.value === '{}') return false;
+              if (kv.name === 'user_auth') return true;
+              if (kv.name === 'account1') return kv.value.includes('userId');
+              return false;
+            })
+        );
+      }
+    } catch {
+      // ignore storage inspection failure
+    }
+  }
+
+  if (!telegramLoggedIn) {
+    const tgPage = context.pages().find((p) => p.url().includes('web.telegram.org'));
+    if (tgPage) {
+      telegramLoggedIn = await tgPage
+        .evaluate(() => {
+          const onAuthScreen = Boolean(
+            document.querySelector('canvas.qr-canvas, .auth-image, input[type="tel"], .input-field-phone')
+          );
+          if (onAuthScreen) return false;
+          const ua = window.localStorage.getItem('user_auth');
+          if (ua && ua !== 'null' && ua !== '{}') return true;
+          return Boolean(document.querySelector('#column-left .chatlist-chat'));
+        })
+        .catch(() => false);
+    }
+  }
+
+  const prevDisk = getBrowserProfileStatus(profileId);
+  let tiktokHandle: string | null = tiktokLoggedIn ? prevDisk.tiktokHandle ?? null : null;
+  let telegramName: string | null = telegramLoggedIn ? prevDisk.telegramName ?? null : null;
+
+  if (tiktokLoggedIn && !tiktokHandle) {
+    const ttPage = context.pages().find((p) => p.url().includes('tiktok.com'));
+    if (ttPage) {
+      tiktokHandle = await extractTiktokHandleFromPage(ttPage).catch(() => null);
+    }
+  }
+
+  if (telegramLoggedIn && !telegramName) {
+    const tgPage = context.pages().find((p) => p.url().includes('web.telegram.org'));
+    if (tgPage) {
+      telegramName = await extractTelegramNameFromPage(tgPage).catch(() => null);
+    }
+  }
+
   const nextStatus: ProfileSessionStatus = {
     exists: true,
     flowLoggedIn,
     tiktokLoggedIn,
+    tiktokHandle,
+    telegramLoggedIn,
+    telegramName,
     isOpen: openContexts.has(profileId),
     isLocked: isProfileDirLocked(profileId),
     checkedAt: new Date().toISOString(),
@@ -238,11 +391,175 @@ export async function inspectContextAuthCookies(
   return nextStatus;
 }
 
+async function extractTiktokHandleFromPage(page: Page): Promise<string | null> {
+  const raw = await page
+    .evaluate(async () => {
+      const invalidSet = new Set([
+        'login',
+        'foryou',
+        'explore',
+        'following',
+        'friends',
+        'live',
+        'messages',
+        'upload',
+        'tiktokstudio',
+        'settings',
+        'business',
+        'shop',
+        'affiliate',
+      ]);
+
+      // 1. Live Passport endpoint using same-origin cookies
+      try {
+        const resp = await fetch('/passport/web/account/info/?aid=1459', { credentials: 'include' });
+        if (resp.ok) {
+          const json = (await resp.json()) as {
+            data?: { username?: string; unique_id?: string; screen_name?: string };
+          };
+          const cand = (json?.data?.unique_id || json?.data?.username || '').trim().replace(/^@/, '');
+          if (cand && /^[a-zA-Z0-9._]{2,32}$/.test(cand) && !invalidSet.has(cand.toLowerCase())) {
+            return `@${cand}`;
+          }
+        }
+      } catch {
+        // fallback to DOM/hydration state
+      }
+
+      // 2. Hydration JSON embedded by TikTok SSR
+      const uniEl = document.querySelector('#__UNIVERSAL_DATA_FOR_REHYDRATION__');
+      if (uniEl?.textContent) {
+        try {
+          const uni = JSON.parse(uniEl.textContent) as {
+            __DEFAULT_SCOPE__?: {
+              'webapp.app-context'?: { user?: { uniqueId?: string } };
+              'webapp.user-detail'?: { userInfo?: { user?: { uniqueId?: string } } };
+            };
+          };
+          const u1 = uni?.__DEFAULT_SCOPE__?.['webapp.app-context']?.user?.uniqueId?.trim();
+          const u2 = uni?.__DEFAULT_SCOPE__?.['webapp.user-detail']?.userInfo?.user?.uniqueId?.trim();
+          const chosen = (u1 || u2 || '').replace(/^@/, '');
+          if (chosen && /^[a-zA-Z0-9._]{2,32}$/.test(chosen) && !invalidSet.has(chosen.toLowerCase())) {
+            return `@${chosen}`;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // 3. Profile nav anchor or @handle in header/sidebar
+      const navProfile = document.querySelector(
+        'a[data-e2e="nav-profile"], a[href^="/@"][data-e2e*="profile"], nav a[href^="/@"], aside a[href^="/@"]'
+      );
+      if (navProfile) {
+        const href = navProfile.getAttribute('href') || '';
+        const m = href.match(/\/@([a-zA-Z0-9._]{2,32})/);
+        if (m?.[1] && !invalidSet.has(m[1].toLowerCase())) {
+          return `@${m[1]}`;
+        }
+      }
+
+      const headerEls = Array.from(
+        document.querySelectorAll(
+          '[data-e2e*="profile"], [data-e2e*="avatar"], [class*="UserAccount"], [class*="AccountInfo"], header, aside'
+        )
+      ).slice(0, 12);
+      for (const el of headerEls) {
+        const txt = (el.textContent || '').trim();
+        const m = txt.match(/@([a-zA-Z0-9._]{2,32})/);
+        if (m?.[1] && !invalidSet.has(m[1].toLowerCase())) {
+          return `@${m[1]}`;
+        }
+      }
+
+      return null;
+    })
+    .catch(() => null);
+
+  return raw;
+}
+
+async function extractTelegramNameFromPage(page: Page): Promise<string | null> {
+  return page
+    .evaluate(() => {
+      try {
+        const rawAcc1 = window.localStorage.getItem('account1');
+        if (rawAcc1) {
+          const parsed = JSON.parse(rawAcc1) as { username?: string; first_name?: string; last_name?: string };
+          if (parsed?.username) return `@${parsed.username.replace(/^@/, '')}`;
+          const full = [parsed?.first_name, parsed?.last_name].filter(Boolean).join(' ').trim();
+          if (full) return full;
+        }
+        const rawUa = window.localStorage.getItem('user_auth');
+        if (rawUa) {
+          const ua = JSON.parse(rawUa) as { id?: number | string };
+          if (ua?.id) return `TG ID ${ua.id}`;
+        }
+      } catch {
+        // ignore
+      }
+      return null;
+    })
+    .catch(() => null);
+}
+
+export async function detectLoggedInTiktokHandle(context: BrowserContext): Promise<string | null> {
+  let page = context.pages().find((p) => p.url().includes('tiktok.com')) || null;
+  let createdTab = false;
+  if (!page) {
+    page = await context.newPage();
+    createdTab = true;
+  }
+  try {
+    if (!page.url().includes('tiktok.com')) {
+      await page.goto('https://www.tiktok.com/', { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+      await page.waitForTimeout(1800);
+    }
+    let handle = await extractTiktokHandleFromPage(page);
+    if (!handle) {
+      await page.goto('https://www.tiktok.com/tiktokstudio', { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+      await page.waitForTimeout(2200);
+      handle = await extractTiktokHandleFromPage(page);
+    }
+    return handle;
+  } finally {
+    if (createdTab) {
+      await page.close().catch(() => {});
+    }
+  }
+}
+
+export async function detectLoggedInTelegramName(context: BrowserContext): Promise<string | null> {
+  let page = context.pages().find((p) => p.url().includes('web.telegram.org')) || null;
+  let createdTab = false;
+  if (!page) {
+    page = await context.newPage();
+    createdTab = true;
+  }
+  try {
+    if (!page.url().includes('web.telegram.org')) {
+      await page.goto('https://web.telegram.org/k/', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+      await page.waitForTimeout(1800);
+    }
+    return await extractTelegramNameFromPage(page);
+  } finally {
+    if (createdTab) {
+      await page.close().catch(() => {});
+    }
+  }
+}
+
 /**
  * Safely close our managed Chrome browser context (or any orphaned Chrome instance
  * whose --user-data-dir matches this app's isolated profile directory, never user's main Chrome).
  */
 export async function closeProfileBrowser(profileId: string): Promise<void> {
+  const watcher = nativeLoginWatchers.get(profileId);
+  if (watcher) {
+    clearInterval(watcher);
+    nativeLoginWatchers.delete(profileId);
+  }
+
   const existing = openContexts.get(profileId);
   if (existing) {
     try {
@@ -258,14 +575,41 @@ export async function closeProfileBrowser(profileId: string): Promise<void> {
   if (process.platform === 'win32') {
     try {
       const escaped = profileDir.replace(/'/g, "''");
-      const psScript = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${escaped}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
-      execFileSync('powershell.exe', ['-NoProfile', '-Command', psScript], { timeout: 6000 });
+      // First ask Chrome nicely to close its main window so SQLite cookies flush cleanly to disk,
+      // then force-stop only if still lingering after ~2.5s.
+      const psScript = `
+        $procs = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${escaped}*' });
+        if ($procs.Count -gt 0) {
+          foreach ($cp in $procs) {
+            $p = Get-Process -Id $cp.ProcessId -ErrorAction SilentlyContinue;
+            if ($p -and $p.MainWindowHandle -ne 0) { $p.CloseMainWindow() | Out-Null }
+          }
+          for ($i = 0; $i -lt 10; $i++) {
+            Start-Sleep -Milliseconds 250;
+            $rem = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${escaped}*' });
+            if ($rem.Count -eq 0) { break }
+          }
+          $rem = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${escaped}*' });
+          foreach ($cp in $rem) {
+            Stop-Process -Id $cp.ProcessId -Force -ErrorAction SilentlyContinue;
+          }
+        }
+      `.replace(/\s+/g, ' ');
+      execFileSync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psScript], {
+        timeout: 9000,
+        windowsHide: true,
+      });
     } catch {
       // ignore
+    }
+    for (let i = 0; i < 8 && isProfileDirLocked(profileId); i++) {
+      await new Promise((r) => setTimeout(r, 200));
     }
     try {
       const lockFile = path.join(profileDir, 'lockfile');
       if (fs.existsSync(lockFile)) {
+        const fd = fs.openSync(lockFile, 'r+');
+        fs.closeSync(fd);
         fs.rmSync(lockFile, { force: true });
       }
     } catch {
@@ -277,10 +621,28 @@ export async function closeProfileBrowser(profileId: string): Promise<void> {
 /**
  * Verify saved Google Flow / TikTok auth cookies inside a persistent profile.
  */
-export async function verifyProfileSession(profileId: string): Promise<ProfileSessionStatus> {
+export async function verifyProfileSession(
+  profileId: string,
+  opts?: { refreshIdentity?: boolean }
+): Promise<ProfileSessionStatus> {
   const existing = openContexts.get(profileId);
   if (existing) {
-    return inspectContextAuthCookies(profileId, existing);
+    const st = await inspectContextAuthCookies(profileId, existing);
+    if (st.tiktokLoggedIn && (opts?.refreshIdentity || !st.tiktokHandle)) {
+      const detected = await detectLoggedInTiktokHandle(existing).catch(() => null);
+      if (detected) {
+        st.tiktokHandle = detected;
+        fs.writeFileSync(getStatusFilePath(profileId), JSON.stringify(st, null, 2), 'utf-8');
+      }
+    }
+    if (st.telegramLoggedIn && (opts?.refreshIdentity || !st.telegramName)) {
+      const tgName = await detectLoggedInTelegramName(existing).catch(() => null);
+      if (tgName) {
+        st.telegramName = tgName;
+        fs.writeFileSync(getStatusFilePath(profileId), JSON.stringify(st, null, 2), 'utf-8');
+      }
+    }
+    return st;
   }
 
   if (isProfileDirLocked(profileId)) {
@@ -298,7 +660,28 @@ export async function verifyProfileSession(profileId: string): Promise<ProfileSe
   });
 
   try {
-    return await inspectContextAuthCookies(profileId, context);
+    let st = await inspectContextAuthCookies(profileId, context);
+    if (profileId.startsWith('tg-') && !st.telegramLoggedIn) {
+      const page = context.pages()[0] ?? (await context.newPage());
+      await page.goto('https://web.telegram.org/k/', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+      await page.waitForTimeout(2500);
+      st = await inspectContextAuthCookies(profileId, context);
+    }
+    if (st.tiktokLoggedIn && (opts?.refreshIdentity || !st.tiktokHandle)) {
+      const detected = await detectLoggedInTiktokHandle(context).catch(() => null);
+      if (detected) {
+        st.tiktokHandle = detected;
+        fs.writeFileSync(getStatusFilePath(profileId), JSON.stringify(st, null, 2), 'utf-8');
+      }
+    }
+    if (st.telegramLoggedIn && (opts?.refreshIdentity || !st.telegramName)) {
+      const tgName = await detectLoggedInTelegramName(context).catch(() => null);
+      if (tgName) {
+        st.telegramName = tgName;
+        fs.writeFileSync(getStatusFilePath(profileId), JSON.stringify(st, null, 2), 'utf-8');
+      }
+    }
+    return st;
   } finally {
     await context.close().catch(() => {});
   }
@@ -380,17 +763,53 @@ export async function withPersistentBrowser<T>(
  * sign into Google Flow and/or TikTok manually while polling auth cookies live.
  */
 export async function openInteractiveLoginWindow(params: {
-  kind: 'both' | 'flow' | 'tiktok';
+  kind: 'both' | 'flow' | 'tiktok' | 'telegram';
+  profileId: string;
+  onStatusChange?: (status: ProfileSessionStatus) => void;
+}): Promise<{ opened: boolean; urls: string[]; profileDir: string; browserName: string; nativeMode: boolean }> {
+  const { profileId } = params;
+  const prev = loginLaunchLocks.get(profileId) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((r) => {
+    release = r;
+  });
+  loginLaunchLocks.set(profileId, current);
+
+  await prev.catch(() => {});
+  try {
+    return await openInteractiveLoginWindowImpl(params);
+  } finally {
+    release();
+    if (loginLaunchLocks.get(profileId) === current) {
+      loginLaunchLocks.delete(profileId);
+    }
+  }
+}
+
+async function openInteractiveLoginWindowImpl(params: {
+  kind: 'both' | 'flow' | 'tiktok' | 'telegram';
   profileId: string;
   onStatusChange?: (status: ProfileSessionStatus) => void;
 }): Promise<{ opened: boolean; urls: string[]; profileDir: string; browserName: string; nativeMode: boolean }> {
   const { kind, profileId, onStatusChange } = params;
+
+  const desk = getWindowsDesktopContext();
+  if (desk.isIsolatedDesktop) {
+    if (isProfileDirLocked(profileId)) {
+      await closeProfileBrowser(profileId).catch(() => {});
+    }
+    throw new Error(
+      `Server KANTOR AI sedang berjalan dari desktop terisolasi sandbox (${desk.desktopName}), sehingga jendela Chrome tidak dapat muncul ke layar Windows Anda. Tutup server sandbox lalu jalankan START-KANTOR-AI.bat (atau "npm run dev" dari CMD/PowerShell Windows biasa), lalu klik Login Flow lagi.`
+    );
+  }
 
   const urls =
     kind === 'both'
       ? ['https://flow.google.com/', 'https://www.tiktok.com/tiktokstudio/upload?from=webapp']
       : kind === 'flow'
       ? ['https://flow.google.com/']
+      : kind === 'telegram'
+      ? ['https://web.telegram.org/k/']
       : ['https://www.tiktok.com/login'];
 
   const existing = openContexts.get(profileId);
@@ -401,12 +820,18 @@ export async function openInteractiveLoginWindow(params: {
 
   if (isProfileDirLocked(profileId)) {
     await closeProfileBrowser(profileId);
-    for (let i = 0; i < 10 && isProfileDirLocked(profileId); i++) {
+    for (let i = 0; i < 20 && isProfileDirLocked(profileId); i++) {
       await new Promise((r) => setTimeout(r, 200));
+    }
+    if (isProfileDirLocked(profileId)) {
+      throw new Error(
+        `Profil Chrome "${profileId}" masih terkunci oleh jendela Chrome lama. Tutup semua jendela Chrome profil studio terlebih dahulu lalu coba lagi.`
+      );
     }
   }
 
   const profileDir = getProfilePath(profileId);
+  resetCrashRecoveryFlag(profileDir);
   const browserInfo = findBrowserExecutable();
 
   // Launch genuine unmodified Chrome without Playwright flags (--no-sandbox / --enable-automation)
@@ -431,24 +856,32 @@ export async function openInteractiveLoginWindow(params: {
       ],
       { detached: true, stdio: 'ignore', windowsHide: false }
     );
+    let earlyExited = false;
+    let earlyExitCode: number | null = null;
+    child.once('exit', (code) => {
+      earlyExited = true;
+      earlyExitCode = code;
+    });
     child.unref();
 
-    // Bring ONLY our newly opened Chrome profile window to the foreground on Windows
+    // Give Chrome ~1.2s to map its window and ensure it did not exit immediately on launch
+    await new Promise((r) => setTimeout(r, 1200));
+    if (earlyExited && !isProfileDirLocked(profileId)) {
+      throw new Error(
+        `Chrome langsung tertutup setelah dibuka (exit code ${earlyExitCode ?? 'unknown'}). Tutup sisa Chrome profil "${profileId}" lalu coba klik Login lagi.`
+      );
+    }
+
+    // Bring ONLY our newly opened Chrome profile window to the foreground on Windows (hidden PowerShell, zero flash)
     if (process.platform === 'win32') {
       const escapedDir = profileDir.replace(/'/g, "''");
-      setTimeout(() => {
-        try {
-          const focusPs = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WinFocus { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); }'; $pids = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${escapedDir}*' } | Select-Object -ExpandProperty ProcessId); if ($pids.Count -gt 0) { $p = Get-Process -Id $pids -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; if ($p) { [WinFocus]::ShowWindow($p.MainWindowHandle, 9) | Out-Null; [WinFocus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null } }`;
-          const fChild = spawn('powershell.exe', ['-NoProfile', '-Command', focusPs], {
-            detached: true,
-            stdio: 'ignore',
-            windowsHide: true,
-          });
-          fChild.unref();
-        } catch {
-          // Non-fatal focus attempt
-        }
-      }, 1400);
+      const focusPs = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WinFocus { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); }' -ErrorAction SilentlyContinue | Out-Null; for ($i = 0; $i -lt 10; $i++) { $pids = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${escapedDir}*' } | Select-Object -ExpandProperty ProcessId); if ($pids.Count -gt 0) { $p = Get-Process -Id $pids -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1; if ($p) { [WinFocus]::ShowWindow($p.MainWindowHandle, 9) | Out-Null; [WinFocus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; break } }; Start-Sleep -Milliseconds 300 }`;
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', focusPs],
+        { windowsHide: true, timeout: 8000 },
+        () => {}
+      );
     }
 
     // Poll until the user closes the login Chrome window, then auto-read saved cookies
@@ -462,13 +895,16 @@ export async function openInteractiveLoginWindow(params: {
         clearInterval(watcher);
         nativeLoginWatchers.delete(profileId);
         if (!locked) {
-          void verifyProfileSession(profileId)
-            .then((st) => {
-              if (onStatusChange) onStatusChange(st);
-            })
-            .catch(() => {
-              if (onStatusChange) onStatusChange(getBrowserProfileStatus(profileId));
-            });
+          // Allow Windows Chrome ~900ms to finish flushing SQLite cookie journal before verifying
+          setTimeout(() => {
+            void verifyProfileSession(profileId)
+              .then((st) => {
+                if (onStatusChange) onStatusChange(st);
+              })
+              .catch(() => {
+                if (onStatusChange) onStatusChange(getBrowserProfileStatus(profileId));
+              });
+          }, 900);
         }
       }
     }, 2000);
@@ -505,11 +941,14 @@ export async function openInteractiveLoginWindow(params: {
 
   let lastFlow = false;
   let lastTiktok = false;
+  let lastTelegram = false;
   const pollTimer = setInterval(() => {
     void inspectContextAuthCookies(profileId, context).then((st) => {
-      if (st.flowLoggedIn !== lastFlow || st.tiktokLoggedIn !== lastTiktok) {
+      const nextTg = Boolean(st.telegramLoggedIn);
+      if (st.flowLoggedIn !== lastFlow || st.tiktokLoggedIn !== lastTiktok || nextTg !== lastTelegram) {
         lastFlow = st.flowLoggedIn;
         lastTiktok = st.tiktokLoggedIn;
+        lastTelegram = nextTg;
         if (onStatusChange) onStatusChange(st);
       }
     });

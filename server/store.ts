@@ -3,6 +3,7 @@ import path from 'path';
 import type { OfficeRuntimeState } from '../shared/types';
 import { atomicWriteJsonSync } from '../mcp-servers/shared-state';
 import { detectSkillForProduct, extractDimensionsCm, normalizeDimensionsCm } from './skillDesigner';
+import { deduplicateProductCatalog } from './providers/tiktokResearcher';
 import { pruneStoredVideos } from './videoStorage';
 import {
   createDefaultOfficeState,
@@ -12,10 +13,21 @@ import {
   DEFAULT_MODEL_VISUAL_DESC,
   DEFAULT_PRODUCT_CATALOG,
   DEFAULT_SKILLS,
+  DEFAULT_TELEGRAM_ACCOUNTS,
 } from './defaults';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STATE_FILE = path.join(DATA_DIR, 'office-state.json');
+
+/** Strip Telegram Web icon glyphs (PUA Unicode) and trailing list timestamps from saved labels. */
+function cleanTelegramTargetLabel(txt?: string): string {
+  return (txt || '')
+    .replace(/[\uE000-\uF8FF]/g, ' ')
+    .replace(/\b\d{1,2}:\d{2}\b\s*$/g, '')
+    .replace(/\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b\s*$/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 class OfficeStore {
   private state: OfficeRuntimeState;
@@ -58,12 +70,38 @@ class OfficeStore {
             defaultModelImageUrl:
               parsed.config?.defaultModelImageUrl ||
               (fs.existsSync(DEFAULT_MODEL_FILE) ? DEFAULT_MODEL_PUBLIC_URL : ''),
-            defaultModelDescription:
-              parsed.config?.defaultModelDescription || DEFAULT_MODEL_VISUAL_DESC,
+            defaultModelDescription: (() => {
+              const chosenPath =
+                parsed.config?.defaultModelImagePath ||
+                (fs.existsSync(DEFAULT_MODEL_FILE) ? DEFAULT_MODEL_FILE : '');
+              const savedDesc = parsed.config?.defaultModelDescription || DEFAULT_MODEL_VISUAL_DESC;
+              const isCustomPhoto =
+                Boolean(chosenPath) && !chosenPath.toLowerCase().endsWith('default-model-cewek.jpg');
+              if (isCustomPhoto && savedDesc === DEFAULT_MODEL_VISUAL_DESC) {
+                return 'wanita muda Indonesia sesuai persis foto referensi model yang diunggah';
+              }
+              return savedDesc;
+            })(),
             preferredSkillType: parsed.config?.preferredSkillType || 'auto',
             autoResearchTikTok: parsed.config?.autoResearchTikTok ?? true,
             fastUploadMode: parsed.config?.fastUploadMode ?? true,
             requireYellowBasket: parsed.config?.requireYellowBasket ?? true,
+            deliveryMode: parsed.config?.deliveryMode || 'telegram',
+            telegramBotToken: parsed.config?.telegramBotToken ?? defaults.config.telegramBotToken,
+            telegramSendAsDocument: parsed.config?.telegramSendAsDocument ?? true,
+            selectedFlowAccountId:
+              parsed.config?.selectedFlowAccountId ||
+              parsed.flowAccounts?.[0]?.id ||
+              defaults.config.selectedFlowAccountId,
+            selectedUploadAccountId:
+              parsed.config?.selectedUploadAccountId ||
+              parsed.uploadAccounts?.find((a) => a.platform === 'tiktok')?.id ||
+              defaults.config.selectedUploadAccountId,
+            selectedTelegramAccountId:
+              parsed.config?.selectedTelegramAccountId ||
+              parsed.telegramAccounts?.[0]?.id ||
+              defaults.config.selectedTelegramAccountId,
+            selectedTelegramGroupId: parsed.config?.selectedTelegramGroupId || '',
             maxSavedUploadedVideos:
               typeof parsed.config?.maxSavedUploadedVideos === 'number'
                 ? parsed.config.maxSavedUploadedVideos
@@ -105,6 +143,7 @@ class OfficeStore {
                 const clearFalseCap =
                   acc.status === 'insufficient_credits' &&
                   acc.usedToday < bumpedLimit &&
+                  (typeof acc.realCreditsRemaining !== 'number' || acc.realCreditsRemaining >= 20) &&
                   (!acc.lastError || acc.lastError === 'insufficient_credits' || acc.lastError.includes('Kuota harian'));
                 return {
                   ...acc,
@@ -120,15 +159,66 @@ class OfficeStore {
                 ...acc,
                 profileDir: acc.profileDir || acc.id,
                 publishMode: acc.publishMode || 'draft',
+                telegramGroupLabel: acc.telegramGroupLabel
+                  ? cleanTelegramTargetLabel(acc.telegramGroupLabel) || acc.telegramGroupLabel
+                  : acc.telegramGroupLabel,
               }))
             : defaults.uploadAccounts,
-          mcpServers: parsed.mcpServers?.length
-            ? parsed.mcpServers.map((srv) => ({
-                ...srv,
-                connected: false,
-                lastError: null,
-              }))
-            : defaults.mcpServers,
+          telegramAccounts: (() => {
+            if (Array.isArray(parsed.telegramAccounts) && parsed.telegramAccounts.length > 0) {
+              return parsed.telegramAccounts.map((acc, idx) => ({
+                ...acc,
+                profileDir: acc.profileDir || acc.id || `tg-acc-${idx + 1}`,
+                authMode: acc.authMode || 'telegram_web',
+                defaultTarget: acc.defaultTarget
+                  ? cleanTelegramTargetLabel(acc.defaultTarget) || acc.defaultTarget
+                  : acc.defaultTarget,
+                status: acc.status || (acc.botToken ? 'ready' : 'needs_login'),
+              }));
+            }
+            const legacyToken = parsed.config?.telegramBotToken?.trim();
+            if (legacyToken) {
+              return [
+                {
+                  id: 'tg-acc-1',
+                  label: 'Telegram Bot Utama',
+                  authMode: 'bot_token',
+                  profileDir: 'tg-acc-1',
+                  botToken: legacyToken,
+                  defaultTarget: parsed.telegramGroups?.[0]?.chatId || '',
+                  defaultTopicId: parsed.telegramGroups?.[0]?.topicId,
+                  sendAsDocument: Boolean(parsed.config?.telegramSendAsDocument),
+                  enabled: true,
+                  sentToday: 0,
+                  lastSentAt: null,
+                  lastError: null,
+                  status: 'ready',
+                },
+              ];
+            }
+            return structuredClone(DEFAULT_TELEGRAM_ACCOUNTS);
+          })(),
+          telegramGroups: Array.isArray(parsed.telegramGroups)
+            ? parsed.telegramGroups.map((g) => {
+                const cleanedLabel = cleanTelegramTargetLabel(g.label) || g.chatId;
+                const cleanedQuery = cleanTelegramTargetLabel(g.targetQuery) || cleanedLabel;
+                return { ...g, label: cleanedLabel, targetQuery: cleanedQuery };
+              })
+            : [],
+          mcpServers: (() => {
+            const existing = (parsed.mcpServers ?? []).map((srv) => ({
+              ...srv,
+              connected: false,
+              lastError: null,
+            }));
+            const map = new Map(existing.map((s) => [s.id, s]));
+            for (const defSrv of defaults.mcpServers) {
+              if (!map.has(defSrv.id)) {
+                map.set(defSrv.id, { ...defSrv, connected: false, lastError: null });
+              }
+            }
+            return Array.from(map.values());
+          })(),
           productCatalog: (() => {
             const base = (parsed.productCatalog?.length ? [...parsed.productCatalog] : [...defaults.productCatalog]).map(
               (p) => {
@@ -195,15 +285,30 @@ class OfficeStore {
           }),
           chatHistory: parsed.chatHistory ?? {},
           metrics: parsed.metrics ?? createInitialMetrics(),
+          productSnapshots: parsed.productSnapshots ?? {},
+          researchCursor: typeof parsed.researchCursor === 'number' ? parsed.researchCursor : 0,
+          lastTopProductIds: Array.isArray(parsed.lastTopProductIds) ? parsed.lastTopProductIds : [],
         };
-        const startupPrune = pruneStoredVideos(merged);
-        if (startupPrune.deletedFiles.length > 0) {
-          console.info(
-            `[VideoStorage] Hemat storage boot: hapus ${startupPrune.deletedFiles.length} file lama (${(
-              startupPrune.freedBytes /
-              (1024 * 1024)
-            ).toFixed(1)} MB dibebaskan, tersisa ${startupPrune.keptMp4Files.length} MP4).`
-          );
+        const prevCatalogLen = merged.productCatalog.length;
+        merged.productCatalog = deduplicateProductCatalog(merged.productCatalog, merged.jobs);
+        const startupPrune =
+          process.env.KANTOR_AI_SKIP_STARTUP_PRUNE === '1'
+            ? { deletedFiles: [], freedBytes: 0, keptMp4Files: [], totalRemainingBytes: 0 }
+            : pruneStoredVideos(merged);
+        if (startupPrune.deletedFiles.length > 0 || merged.productCatalog.length !== prevCatalogLen) {
+          if (merged.productCatalog.length !== prevCatalogLen) {
+            console.info(
+              `[CatalogDedup] Menghapus ${prevCatalogLen - merged.productCatalog.length} produk duplikat (tersisa ${merged.productCatalog.length} produk unik).`
+            );
+          }
+          if (startupPrune.deletedFiles.length > 0) {
+            console.info(
+              `[VideoStorage] Hemat storage boot: hapus ${startupPrune.deletedFiles.length} file lama (${(
+                startupPrune.freedBytes /
+                (1024 * 1024)
+              ).toFixed(1)} MB dibebaskan, tersisa ${startupPrune.keptMp4Files.length} MP4).`
+            );
+          }
           this.persistNow(merged);
         }
         return merged;
@@ -227,6 +332,7 @@ class OfficeStore {
     cloned.config.geminiApiKey = maskSecret(cloned.config.geminiApiKey);
     cloned.config.anthropicApiKey = maskSecret(cloned.config.anthropicApiKey);
     cloned.config.tiktokAccessToken = maskSecret(cloned.config.tiktokAccessToken);
+    cloned.config.telegramBotToken = maskSecret(cloned.config.telegramBotToken);
     cloned.flowAccounts = cloned.flowAccounts.map((acc) => ({
       ...acc,
       apiKey: acc.apiKey ? maskSecret(acc.apiKey) : undefined,
@@ -235,6 +341,12 @@ class OfficeStore {
       ...acc,
       tiktokAccessToken: acc.tiktokAccessToken ? maskSecret(acc.tiktokAccessToken) : undefined,
     }));
+    if (Array.isArray(cloned.telegramAccounts)) {
+      cloned.telegramAccounts = cloned.telegramAccounts.map((acc) => ({
+        ...acc,
+        botToken: acc.botToken ? maskSecret(acc.botToken) : undefined,
+      }));
+    }
     cloned.mcpServers = cloned.mcpServers.map((srv) => ({
       ...srv,
       env: srv.env

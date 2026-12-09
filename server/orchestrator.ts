@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { WebSocketServer, WebSocket } from 'ws';
 import type {
   AgentId,
@@ -8,6 +10,7 @@ import type {
   OfficeRuntimeState,
   ProductSeed,
   StoryboardPanel,
+  TelegramAccount,
   VideoJob,
   VideoJobLog,
   WorkerNodeId,
@@ -16,12 +19,40 @@ import { calculateTokenCostUsd, MODEL_SPECS } from '../shared/models';
 import { officeStore } from './store';
 import { callLiveLlmIfConfigured } from './liveLlm';
 import { createInitialMetrics } from './defaults';
-import { buildFlowVisualPrompt, generateRealVideo, VideoGenerationError } from './providers/videoGenerator';
+import {
+  buildFlowVisualPrompt,
+  checkGoogleFlowAccountCredits,
+  type FlowCreditSnapshot,
+  generateRealVideo,
+  VideoGenerationError,
+} from './providers/videoGenerator';
 import { uploadRealToTikTok, TiktokUploadError } from './providers/tiktokUploader';
-import { researchRealTikTokProducts, TiktokResearchError } from './providers/tiktokResearcher';
-import { closeProfileBrowser, resolveFlowProfileId, resolveTiktokProfileId } from './providers/browserSession';
+import {
+  canonicalProductKey,
+  deduplicateProductCatalog,
+  researchRealTikTokProducts,
+  TiktokResearchError,
+} from './providers/tiktokResearcher';
+import {
+  deliverVideoToTelegramAccount,
+  TelegramDeliveryError,
+  type TelegramSendResult,
+} from './providers/telegramSender';
+import {
+  closeProfileBrowser,
+  getBrowserProfileStatus,
+  resolveFlowProfileId,
+  resolveTelegramProfileId,
+  resolveTiktokProfileId,
+} from './providers/browserSession';
 import { mcpClientManager } from './mcpClientManager';
-import { buildSkillDesignPackage, detectSkillForProduct, extractDimensionsCm, normalizeDimensionsCm } from './skillDesigner';
+import {
+  buildSkillDesignPackage,
+  detectSkillForProduct,
+  extractDimensionsCm,
+  normalizeDimensionsCm,
+  sanitizeProductSellingPointsForVideo,
+} from './skillDesigner';
 import { pruneStoredVideos } from './videoStorage';
 
 function randInt(min: number, max: number): number {
@@ -37,11 +68,74 @@ class OfficeOrchestrator {
   private loopRunning = false;
   private stopRequested = false;
   private priorityProductQueue: string[] = [];
+  private activeResearchPromise: Promise<{
+    ok: boolean;
+    sourceSummary: string;
+    products: ProductSeed[];
+    errorCode?: string;
+    errorMessage?: string;
+  }> | null = null;
 
   public enqueuePriorityProduct(productId: string) {
     if (productId && !this.priorityProductQueue.includes(productId)) {
       this.priorityProductQueue.unshift(productId);
     }
+  }
+
+  public startSelectedProductsBatch(productIds: string[]): {
+    started: boolean;
+    queuedCount: number;
+    queuedProducts: ProductSeed[];
+    error?: string;
+  } {
+    const state = officeStore.getState();
+    if (this.loopRunning || state.isRunningBatch) {
+      return {
+        started: false,
+        queuedCount: 0,
+        queuedProducts: [],
+        error: 'Masih ada batch video yang sedang berjalan. Hentikan atau tunggu selesai dulu.',
+      };
+    }
+
+    const seen = new Set<string>();
+    const selectedProducts: ProductSeed[] = [];
+    for (const rawId of productIds) {
+      const id = typeof rawId === 'string' ? rawId.trim() : '';
+      if (!id || seen.has(id)) continue;
+      const found = state.productCatalog.find((p) => p.id === id);
+      if (found) {
+        seen.add(id);
+        selectedProducts.push(found);
+      }
+    }
+
+    if (selectedProducts.length === 0) {
+      return {
+        started: false,
+        queuedCount: 0,
+        queuedProducts: [],
+        error: 'Produk yang dipilih tidak ditemukan di katalog riset.',
+      };
+    }
+
+    // Preserve exact user-selected order (FIFO via pickProduct shift)
+    this.priorityProductQueue = selectedProducts.map((p) => p.id);
+    const shortPreview = selectedProducts
+      .slice(0, 3)
+      .map((p) => p.productName.split(/\s+/).slice(0, 2).join(' '))
+      .join(', ');
+    const suffix = selectedProducts.length > 3 ? ` +${selectedProducts.length - 3} lainnya` : '';
+    this.startBatch(
+      selectedProducts.length,
+      `Memproses ${selectedProducts.length} produk pilihan (${shortPreview}${suffix})...`
+    );
+
+    return {
+      started: true,
+      queuedCount: selectedProducts.length,
+      queuedProducts: selectedProducts,
+    };
   }
 
   public updateJobProgress(jobId: string | undefined, percent: number, label: string) {
@@ -71,7 +165,36 @@ class OfficeOrchestrator {
     this.broadcastState();
   }
 
-  public async runRealTikTokResearch(niche?: string, limit = 6): Promise<{
+  public async runRealTikTokResearch(
+    niche?: string,
+    limit = 6,
+    preferredAccountId?: string
+  ): Promise<{
+    ok: boolean;
+    sourceSummary: string;
+    products: ProductSeed[];
+    errorCode?: string;
+    errorMessage?: string;
+  }> {
+    if (this.activeResearchPromise) {
+      return this.activeResearchPromise;
+    }
+    const runPromise = this.executeRealTikTokResearch(niche, limit, preferredAccountId);
+    this.activeResearchPromise = runPromise;
+    try {
+      return await runPromise;
+    } finally {
+      if (this.activeResearchPromise === runPromise) {
+        this.activeResearchPromise = null;
+      }
+    }
+  }
+
+  private async executeRealTikTokResearch(
+    niche?: string,
+    limit = 6,
+    preferredAccountId?: string
+  ): Promise<{
     ok: boolean;
     sourceSummary: string;
     products: ProductSeed[];
@@ -79,8 +202,14 @@ class OfficeOrchestrator {
     errorMessage?: string;
   }> {
     const state = officeStore.getState();
+    const tiktokAccs = state.uploadAccounts.filter((a) => a.enabled && a.platform === 'tiktok');
+    const chosenId = preferredAccountId || state.config.selectedUploadAccountId;
+    const preferredAcc = tiktokAccs.find((a) => a.id === chosenId) ?? tiktokAccs[0];
     const acc =
-      state.uploadAccounts.find((a) => a.enabled && a.platform === 'tiktok') ??
+      (preferredAcc && getBrowserProfileStatus(resolveTiktokProfileId(preferredAcc, state.config)).tiktokLoggedIn
+        ? preferredAcc
+        : tiktokAccs.find((a) => getBrowserProfileStatus(resolveTiktokProfileId(a, state.config)).tiktokLoggedIn)) ??
+      preferredAcc ??
       state.uploadAccounts[0];
     if (!acc) {
       return {
@@ -130,6 +259,7 @@ class OfficeOrchestrator {
         );
         this.bumpMcpMetric('shopee-tiktok-mcp', Date.now() - startTs, mcpRes.isError);
         if (mcpRes.isError || !mcpRes.data?.products?.length) {
+          this.setAgentStatus('analisis', 'idle', 'Riset TikTok butuh perhatian');
           return {
             ok: false,
             sourceSummary: '',
@@ -144,14 +274,23 @@ class OfficeOrchestrator {
           products: mcpRes.data.products,
         };
       } else {
-        const existingNames = state.jobs
-          .filter((j) => j.status === 'completed')
-          .map((j) => j.productName);
+        const completedJobs = state.jobs.filter((j) => j.status === 'completed');
+        const existingNames = completedJobs.map((j) => j.productName);
+        const promotedProductIds = completedJobs
+          .map((j) => j.tiktokProductId || '')
+          .filter(Boolean);
+        if (!state.productSnapshots) state.productSnapshots = {};
+        const rotationStep = state.researchCursor ?? 0;
+
         result = await researchRealTikTokProducts({
           account: acc,
           config: state.config,
           niche,
           existingProductNames: existingNames,
+          promotedProductIds,
+          lastTopProductIds: state.lastTopProductIds ?? [],
+          productSnapshots: state.productSnapshots,
+          rotationStep,
           limit: Math.max(6, Math.min(25, limit)),
           onProgress: (pct, label) => {
             this.setAgentStatus('analisis', 'mcp_call', `[${pct}%] ${label}`);
@@ -166,12 +305,17 @@ class OfficeOrchestrator {
       }
 
       if (result && result.products.length > 0) {
-        const freshNames = new Set(result.products.map((p) => p.productName.toLowerCase()));
-        const keptReal = state.productCatalog.filter(
-          (p) => p.researchSource !== 'sample' && !freshNames.has(p.productName.toLowerCase())
-        );
+        const keptReal = state.productCatalog.filter((p) => p.researchSource !== 'sample');
         const samples = state.productCatalog.filter((p) => p.researchSource === 'sample');
-        state.productCatalog = [...result.products, ...keptReal, ...samples].slice(0, 60);
+        state.productCatalog = deduplicateProductCatalog(
+          [...result.products, ...keptReal, ...samples],
+          state.jobs
+        ).slice(0, 60);
+        state.researchCursor = (state.researchCursor ?? 0) + 1;
+        state.lastTopProductIds = result.products
+          .slice(0, 6)
+          .map((p) => p.tiktokProductId || '')
+          .filter(Boolean);
         state.config.lastResearchedAt = new Date().toISOString();
         state.config.lastResearchSummary = `${result.products.length} produk asli dari ${result.sourceSummary}`;
         officeStore.persistNow();
@@ -410,10 +554,26 @@ class OfficeOrchestrator {
       });
     }
 
+    const getCompletedProductKeys = () => {
+      const ids = new Set<string>();
+      const keys = new Set<string>();
+      for (const j of state.jobs) {
+        if (j.status !== 'completed') continue;
+        if (j.tiktokProductId) ids.add(j.tiktokProductId.trim());
+        keys.add(canonicalProductKey(j.productName, j.tiktokProductId));
+        if (j.tiktokShowcaseTitle) keys.add(canonicalProductKey(j.tiktokShowcaseTitle));
+      }
+      return { ids, keys };
+    };
+
+    const isAlreadyDoneProduct = (p: ProductSeed, done: { ids: Set<string>; keys: Set<string> }) => {
+      if ((p.promotionCount ?? 0) > 0) return true;
+      if (p.tiktokProductId && done.ids.has(p.tiktokProductId.trim())) return true;
+      return done.keys.has(canonicalProductKey(p.productName, p.tiktokProductId));
+    };
+
     const selectRankedTopProducts = (limit: number): ProductSeed[] => {
-      const doneNames = new Set(
-        state.jobs.filter((j) => j.status === 'completed').map((j) => j.productName.toLowerCase())
-      );
+      const done = getCompletedProductKeys();
       const nicheWords = (opts.niche || '')
         .toLowerCase()
         .split(/\s+/)
@@ -423,8 +583,9 @@ class OfficeOrchestrator {
         const nicheBonus = nicheWords.reduce((sum, w) => (hay.includes(w) ? sum + 25 : sum), 0);
         const showcaseBonus = p.tiktokProductId ? 1000 : 0;
         const realBonus = p.researchSource && p.researchSource !== 'sample' ? 300 : 0;
-        const unusedBonus = !doneNames.has(p.productName.toLowerCase()) ? 200 : 0;
-        return showcaseBonus + realBonus + unusedBonus + nicheBonus + p.trendScore;
+        const unusedBonus = !isAlreadyDoneProduct(p, done) ? 250 : 0;
+        const greenBonus = p.weeklyTrendStatus === 'green_rising' ? 60 : p.isSaturated ? -35 : 0;
+        return showcaseBonus + realBonus + unusedBonus + greenBonus + nicheBonus + (p.weeklyGrowthScore ?? p.trendScore);
       };
       const requireShowcase =
         (opts.requireYellowBasket ?? state.config.requireYellowBasket !== false) &&
@@ -435,11 +596,9 @@ class OfficeOrchestrator {
       return [...candidates].sort((a, b) => scoreOf(b) - scoreOf(a)).slice(0, limit);
     };
 
-    const doneNamesBefore = new Set(
-      state.jobs.filter((j) => j.status === 'completed').map((j) => j.productName.toLowerCase())
-    );
+    const doneBefore = getCompletedProductKeys();
     const unusedShowcaseCount = state.productCatalog.filter(
-      (p) => p.researchSource && p.researchSource !== 'sample' && Boolean(p.tiktokProductId) && !doneNamesBefore.has(p.productName.toLowerCase())
+      (p) => p.researchSource && p.researchSource !== 'sample' && Boolean(p.tiktokProductId) && !isAlreadyDoneProduct(p, doneBefore)
     ).length;
     const isRealMode =
       state.config.videoEngine !== 'simulation' || state.config.tiktokUploadEngine !== 'simulation';
@@ -670,16 +829,29 @@ class OfficeOrchestrator {
       if (match) return match;
     }
 
-    const doneNames = new Set(state.jobs.filter((j) => j.status === 'completed').map((j) => j.productName.toLowerCase()));
+    const doneIds = new Set(
+      state.jobs.filter((j) => j.status === 'completed' && j.tiktokProductId).map((j) => j.tiktokProductId!.trim())
+    );
+    const doneKeys = new Set(
+      state.jobs.filter((j) => j.status === 'completed').map((j) => canonicalProductKey(j.productName, j.tiktokProductId))
+    );
+    const isDone = (p: ProductSeed) =>
+      (p.promotionCount ?? 0) > 0 ||
+      (p.tiktokProductId ? doneIds.has(p.tiktokProductId.trim()) : false) ||
+      doneKeys.has(canonicalProductKey(p.productName, p.tiktokProductId));
+
     const realItems = state.productCatalog.filter((p) => p.researchSource && p.researchSource !== 'sample');
-    const unusedReal = realItems.filter((p) => !doneNames.has(p.productName.toLowerCase()));
+    const unusedReal = realItems.filter((p) => !isDone(p));
+    const rankWeight = (p: ProductSeed) =>
+      (p.tiktokProductId ? 1000 : 0) +
+      (p.weeklyTrendStatus === 'green_rising' ? 80 : p.isSaturated ? -40 : 0) +
+      (p.weeklyGrowthScore ?? p.trendScore);
+
     if (unusedReal.length > 0) {
-      return unusedReal.sort(
-        (a, b) => ((b.tiktokProductId ? 1000 : 0) + b.trendScore) - ((a.tiktokProductId ? 1000 : 0) + a.trendScore)
-      )[0];
+      return unusedReal.sort((a, b) => rankWeight(b) - rankWeight(a))[0];
     }
     if (realItems.length > 0) {
-      return realItems[(cycleNum - 1) % realItems.length];
+      return realItems.sort((a, b) => (a.promotionCount ?? 0) - (b.promotionCount ?? 0))[(cycleNum - 1) % realItems.length];
     }
 
     const pool =
@@ -757,6 +929,89 @@ class OfficeOrchestrator {
     this.broadcastState();
   }
 
+  private resolveTelegramAccount(
+    state: OfficeRuntimeState,
+    uploadAcc?: OfficeRuntimeState['uploadAccounts'][number],
+    explicitAccountId?: string | null
+  ): TelegramAccount | undefined {
+    const accounts = state.telegramAccounts ?? [];
+    const wantedId =
+      explicitAccountId?.trim() ||
+      state.config.selectedTelegramAccountId?.trim() ||
+      uploadAcc?.telegramAccountId?.trim();
+    if (wantedId) {
+      const match = accounts.find((a) => a.id === wantedId);
+      if (match) return match;
+    }
+    return accounts.find((a) => a.enabled && a.status === 'ready') ?? accounts.find((a) => a.enabled) ?? accounts[0];
+  }
+
+  private resolveTelegramDestination(
+    state: OfficeRuntimeState,
+    uploadAcc: OfficeRuntimeState['uploadAccounts'][number] | undefined,
+    explicitGroupId?: string | null,
+    explicitAccountId?: string | null
+  ): {
+    account?: TelegramAccount;
+    authMode: 'telegram_web' | 'bot_token';
+    chatId: string;
+    targetQuery: string;
+    topicId?: string;
+    label: string;
+  } {
+    const account = this.resolveTelegramAccount(state, uploadAcc, explicitAccountId);
+    const authMode = account?.authMode || (state.config.telegramBotToken?.trim() ? 'bot_token' : 'telegram_web');
+    const groups = state.telegramGroups ?? [];
+    const wantedGroupId = explicitGroupId || state.config.selectedTelegramGroupId || uploadAcc?.telegramGroupId;
+    if (wantedGroupId) {
+      const grp = groups.find((g) => g.id === wantedGroupId);
+      if (grp && (grp.chatId?.trim() || grp.targetQuery?.trim())) {
+        const cid = grp.chatId?.trim() || grp.targetQuery?.trim() || '';
+        const tq = grp.targetQuery?.trim() || grp.label || cid;
+        return {
+          account,
+          authMode,
+          chatId: cid,
+          targetQuery: tq,
+          topicId: grp.topicId?.trim() || undefined,
+          label: grp.label,
+        };
+      }
+    }
+    if (uploadAcc?.telegramChatId?.trim()) {
+      const cid = uploadAcc.telegramChatId.trim();
+      return {
+        account,
+        authMode,
+        chatId: cid,
+        targetQuery: uploadAcc.telegramGroupLabel?.trim() || cid,
+        topicId: uploadAcc.telegramTopicId?.trim() || undefined,
+        label: uploadAcc.telegramGroupLabel?.trim() || uploadAcc.handle,
+      };
+    }
+    if (account?.defaultTarget?.trim()) {
+      const defTarget = account.defaultTarget.trim();
+      return {
+        account,
+        authMode,
+        chatId: defTarget,
+        targetQuery: defTarget,
+        topicId: account.defaultTopicId?.trim() || undefined,
+        label: defTarget,
+      };
+    }
+    if (authMode === 'telegram_web') {
+      return {
+        account,
+        authMode,
+        chatId: 'Saved Messages',
+        targetQuery: 'Saved Messages',
+        label: 'Saved Messages',
+      };
+    }
+    return { account, authMode, chatId: '', targetQuery: '', label: '' };
+  }
+
   private findOrRotateFlowAccount(
     job: VideoJob,
     skipRandomSim = false
@@ -780,6 +1035,20 @@ class OfficeOrchestrator {
           label: `${acc.label} insufficient_credits -> Rotasi akun`,
           jobId: job.id,
         });
+      }
+    }
+
+    const preferredId =
+      job.targetFlowAccountId ||
+      (state.config.selectedFlowAccountId && state.config.selectedFlowAccountId !== 'auto'
+        ? state.config.selectedFlowAccountId
+        : undefined);
+    if (preferredId) {
+      const preferred = state.flowAccounts.find(
+        (a) => a.id === preferredId && a.status === 'active' && a.usedToday < a.dailyLimit
+      );
+      if (preferred) {
+        return { account: preferred, rotated };
       }
     }
 
@@ -870,19 +1139,76 @@ class OfficeOrchestrator {
   public async executeSingleVideoCycle(isFirstInBatch = true) {
     const state = officeStore.getState();
     const cycleNumber = state.metrics.videosCompleted + state.metrics.videosFailed + 1;
+    const isTelegramDelivery = state.config.deliveryMode !== 'tiktok_auto';
     const useRealVideo = state.config.videoEngine !== 'simulation';
-    const useRealUpload = state.config.tiktokUploadEngine !== 'simulation';
+    const useRealUpload = !isTelegramDelivery && state.config.tiktokUploadEngine !== 'simulation';
     const useLiveLlm = state.config.executionMode === 'live_api' || useRealVideo || useRealUpload;
+
+    const tiktokCandidates = state.uploadAccounts.filter((a) => a.enabled && a.platform === 'tiktok');
+    const selectedUploadAcc =
+      tiktokCandidates.find((a) => a.id === state.config.selectedUploadAccountId) ??
+      tiktokCandidates[0] ??
+      state.uploadAccounts.find((a) => a.platform === 'tiktok') ??
+      state.uploadAccounts[0];
+    const resolvedTgPre = this.resolveTelegramDestination(state, selectedUploadAcc);
+
+    if (useRealVideo && isTelegramDelivery) {
+      const tgAcc = resolvedTgPre.account;
+      let tgReady = true;
+      let tgMissingMsg = '';
+
+      if (resolvedTgPre.authMode === 'bot_token') {
+        const hasToken = Boolean(tgAcc?.botToken?.trim() || state.config.telegramBotToken?.trim());
+        if (!hasToken) {
+          tgReady = false;
+          tgMissingMsg = `Akun Telegram "${tgAcc?.label || 'Bot'}" belum diisi Bot Token (@BotFather).`;
+        } else if (!resolvedTgPre.chatId) {
+          tgReady = false;
+          tgMissingMsg = `Atur Chat ID Grup Telegram untuk akun ${selectedUploadAcc?.handle || 'TikTok'} terlebih dahulu supaya video & caption tidak terhenti setelah render.`;
+        }
+      } else {
+        const tgProfId = tgAcc ? resolveTelegramProfileId(tgAcc) : 'tg-acc-1';
+        const tgProf = getBrowserProfileStatus(tgProfId);
+        if (!tgProf.telegramLoggedIn) {
+          tgReady = false;
+          tgMissingMsg = `Akun Telegram Chrome "${tgAcc?.label || tgProfId}" belum login/scan QR. Klik "Login Chrome Tele" di panel Akun Telegram terlebih dahulu.`;
+        }
+      }
+
+      if (!tgReady) {
+        this.pushReminder({
+          severity: 'action',
+          floor: 'tiktok',
+          speakerId: 'reminder-floor1',
+          speakerName: 'Asisten Lantai 1 (TikTok)',
+          title: 'Akun / Grup Telegram Belum Siap',
+          message: tgMissingMsg,
+        });
+        this.stopRequested = true;
+        state.activeBatchRemaining = 0;
+        state.isRunningBatch = false;
+        officeStore.persistNow();
+        this.broadcastState();
+        return;
+      }
+    }
 
     // Auto-Research Real TikTok Showcase Winning Products before starting when no manual product was queued
     const hasManualQueued = this.priorityProductQueue.length > 0;
-    const doneNames = new Set(state.jobs.filter((j) => j.status === 'completed').map((j) => j.productName.toLowerCase()));
+    const doneIds = new Set(
+      state.jobs.filter((j) => j.status === 'completed' && j.tiktokProductId).map((j) => j.tiktokProductId!.trim())
+    );
+    const doneKeys = new Set(
+      state.jobs.filter((j) => j.status === 'completed').map((j) => canonicalProductKey(j.productName, j.tiktokProductId))
+    );
     const hasUnusedRealProduct = state.productCatalog.some(
       (p) =>
         p.researchSource &&
         p.researchSource !== 'sample' &&
         (!useRealUpload || Boolean(p.tiktokProductId)) &&
-        !doneNames.has(p.productName.toLowerCase())
+        (p.promotionCount ?? 0) === 0 &&
+        !(p.tiktokProductId && doneIds.has(p.tiktokProductId.trim())) &&
+        !doneKeys.has(canonicalProductKey(p.productName, p.tiktokProductId))
     );
 
     if (
@@ -982,6 +1308,7 @@ class OfficeOrchestrator {
       productUrl: product.productUrl,
       tiktokProductId: matchedShowcaseId,
       tiktokShowcaseTitle: matchedShowcaseTitle,
+      tiktokShopName: product.tiktokShopName,
       tiktokProductQuery: product.tiktokProductQuery || product.productName,
       productImagePath: product.productImagePath,
       productImageUrl: product.productImageUrl,
@@ -997,6 +1324,15 @@ class OfficeOrchestrator {
       revisionLoops: 0,
       flowAccountUsed: null,
       uploadAccountUsed: null,
+      targetFlowAccountId: state.config.selectedFlowAccountId || 'flow-01',
+      targetUploadAccountId: selectedUploadAcc?.id || null,
+      telegramAccountId: resolvedTgPre.account?.id || null,
+      telegramAccountUsed: resolvedTgPre.account?.label || null,
+      telegramDeliveryEngine: resolvedTgPre.authMode,
+      telegramChatId: resolvedTgPre.chatId || null,
+      telegramTopicId: resolvedTgPre.topicId || null,
+      telegramGroupLabel: resolvedTgPre.label || null,
+      telegramMessageId: null,
       uploadDelaySec: 0,
       durationSec: state.config.videoDurationSec,
       videoUrl: null,
@@ -1117,10 +1453,11 @@ class OfficeOrchestrator {
 
     let analisisTokens = randInt(state.agents.analisis.tokenRangeMin, state.agents.analisis.tokenRangeMax);
     if (useLiveLlm) {
+      const cleanVideoPts = sanitizeProductSellingPointsForVideo(product.sellingPoints);
       const liveRes = await callLiveLlmIfConfigured({
         modelId: state.agents.analisis.modelId,
         systemPrompt: state.agents.analisis.systemPrompt,
-        userPrompt: `Analisis produk TikTok Affiliate: ${job.productName} (Harga Rp${job.priceIdr}, Skill: ${job.skillUsed}${job.dimensionsCm ? `, Ukuran: ${job.dimensionsCm}` : ''}, Poin: ${product.sellingPoints.join(', ')}). Berikan ringkasan hook & target audiens 3 kalimat.`,
+        userPrompt: `Analisis produk TikTok Affiliate: ${job.productName} (Skill: ${job.skillUsed}${job.dimensionsCm ? `, Ukuran: ${job.dimensionsCm}` : ''}${cleanVideoPts.length ? `, Poin fisik: ${cleanVideoPts.join(', ')}` : ''}). Berikan ringkasan hook faktual bebas klaim berlebihan & target audiens 3 kalimat.`,
         geminiApiKey: state.config.geminiApiKey,
         anthropicApiKey: state.config.anthropicApiKey,
       });
@@ -1183,7 +1520,7 @@ class OfficeOrchestrator {
     await this.delay(1500);
     if (this.stopRequested) return;
 
-    const effectiveSellingPoints = [...product.sellingPoints];
+    const effectiveSellingPoints = sanitizeProductSellingPointsForVideo(product.sellingPoints);
     if (
       job.skillUsed === 'prompt-affliate-furniture' &&
       job.dimensionsCm &&
@@ -1199,7 +1536,7 @@ class OfficeOrchestrator {
       category: job.category,
       priceIdr: job.priceIdr,
       dimensionsCm: job.dimensionsCm,
-      sellingPoints: effectiveSellingPoints,
+      sellingPoints: effectiveSellingPoints.length ? effectiveSellingPoints : ['Material rapi nyaman harian', 'Detail fisik sesuai etalase'],
     };
 
     const designPkg = await buildSkillDesignPackage({
@@ -1210,7 +1547,7 @@ class OfficeOrchestrator {
           : product.skillType ?? state.config.preferredSkillType ?? 'auto',
       modelDescription:
         state.config.defaultModelDescription ||
-        'wanita muda Indonesia usia awal 20-an berambut sebahu natural dengan atasan pastel di ruangan estetik cerah',
+        'wanita muda Indonesia sesuai persis foto referensi model yang diunggah',
       hasModelPhoto: Boolean(job.modelImagePath),
       hasProductPhoto: Boolean(job.productImagePath),
       modelImagePath: job.modelImagePath,
@@ -1224,7 +1561,19 @@ class OfficeOrchestrator {
     let editorTokens = randInt(state.agents.editor.tokenRangeMin, state.agents.editor.tokenRangeMax);
     if (designPkg.usedLiveLlm && designPkg.tokensUsed > 0) {
       editorTokens = Math.max(800, designPkg.tokensUsed);
-      this.appendJobLog(job, 'editor', 'success', `Live API (${state.agents.editor.modelId}) meracik Skill "${designPkg.skillUsed}"`);
+      const anchorSummary = [
+        designPkg.modelVisualAnchor ? `Model Lock: ${designPkg.modelVisualAnchor.slice(0, 70)}` : null,
+        designPkg.productVisualAnchor ? `Produk Lock: ${designPkg.productVisualAnchor.slice(0, 80)}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      this.appendJobLog(
+        job,
+        'editor',
+        'success',
+        `Live API (${state.agents.editor.modelId}) meracik Skill "${designPkg.skillUsed}"`,
+        anchorSummary || undefined
+      );
     } else if (designPkg.llmProviderError) {
       this.appendJobLog(job, 'editor', 'warn', `Live API fallback (${designPkg.llmProviderError})`);
     }
@@ -1269,16 +1618,28 @@ class OfficeOrchestrator {
     if (useRealVideo) {
       const poolAttempts = Math.max(1, state.flowAccounts.length);
       let rendered = false;
+      let lastPoolError = '';
 
       for (let attempt = 1; attempt <= poolAttempts; attempt++) {
         job.generationAttempts = attempt;
         const { account } = this.findOrRotateFlowAccount(job, true);
         if (!account) {
+          const exhaustedAcc = state.flowAccounts.find((a) => a.status === 'insufficient_credits');
+          const detailHint = exhaustedAcc
+            ? exhaustedAcc.lastError ||
+              `Kredit Google Flow (${exhaustedAcc.label}${
+                exhaustedAcc.email ? ` · ${exhaustedAcc.email}` : ''
+              }) habis${
+                typeof exhaustedAcc.realCreditsRemaining === 'number'
+                  ? ` (sisa ${exhaustedAcc.realCreditsRemaining} kredit)`
+                  : ''
+              }. Klik "Logout & Login Ulang" di Video AI (Google Flow) untuk ganti akun Gmail!`
+            : 'Semua akun di pool Google Flow kehabisan kredit atau dinonaktifkan.';
           this.failJobAndPauseBatch(
             job,
             'editor',
             job.targetPlatform,
-            'Semua akun di pool Google Flow kehabisan kredit harian atau dinonaktifkan.',
+            detailHint,
             'Pool Google Flow Habis'
           );
           return;
@@ -1324,6 +1685,7 @@ class OfficeOrchestrator {
               durationSec?: number;
               error?: string;
               retryable?: boolean;
+              creditSnapshot?: FlowCreditSnapshot | null;
               message?: string;
             }>('google-flow-mcp', 'generate_10s_video', {
               jobId: job.id,
@@ -1342,6 +1704,11 @@ class OfficeOrchestrator {
               defaultModelImagePath: state.config.defaultModelImagePath,
               skipNotify: true,
             }, 420_000);
+            if (mcpRes.data?.creditSnapshot) {
+              this.applyFlowCreditSnapshot(account, mcpRes.data.creditSnapshot);
+              officeStore.scheduleSave();
+              this.broadcastState();
+            }
             if (mcpRes.isError || !mcpRes.data?.videoFilePath || !mcpRes.data?.videoUrl) {
               const errCode = (mcpRes.data?.error as VideoGenerationError['code']) || 'generation_failed';
               const fallbackMsg = `Render Google Flow MCP belum menghasilkan file video MP4 (${state.config.videoEngine}). Silakan coba ulang.`;
@@ -1371,6 +1738,11 @@ class OfficeOrchestrator {
               isStopped: () => this.stopRequested,
               onProgress: (pct, label) => {
                 this.updateJobProgress(job.id, pct, label);
+              },
+              onCreditSnapshot: (snap) => {
+                this.applyFlowCreditSnapshot(account, snap);
+                officeStore.scheduleSave();
+                this.broadcastState();
               },
             });
             this.bumpMcpMetric('google-flow-mcp', Date.now() - startedAt);
@@ -1406,13 +1778,14 @@ class OfficeOrchestrator {
             await closeProfileBrowser(pId).catch(() => {});
           }
           const msg = err instanceof Error ? err.message : String(err);
+          lastPoolError = msg;
           const videoErr = err instanceof VideoGenerationError ? err : null;
           this.bumpMcpMetric('google-flow-mcp', 800, true);
 
           if (videoErr?.retryableWithPoolRotation) {
             account.status =
               videoErr.code === 'insufficient_credits' ? 'insufficient_credits' : 'rate_limited';
-            account.lastError = msg.slice(0, 160);
+            account.lastError = msg.slice(0, 220);
             account.rotationsToday += 1;
             state.metrics.flowAccountRotations += 1;
             state.metrics.flowRetriesTotal += 1;
@@ -1432,7 +1805,7 @@ class OfficeOrchestrator {
 
           if (videoErr?.code === 'needs_human_auth') {
             account.cookieHealth = 'needs_refresh';
-            account.lastError = msg.slice(0, 160);
+            account.lastError = msg.slice(0, 220);
           }
 
           this.failJobAndPauseBatch(
@@ -1453,8 +1826,8 @@ class OfficeOrchestrator {
           job,
           'editor',
           job.targetPlatform,
-          'Seluruh akun pool gagal menghasilkan video MP4 (rate limit / kredit habis).',
-          'Semua Akun Pool Gagal'
+          lastPoolError || 'Seluruh akun pool gagal menghasilkan video MP4 (rate limit / kredit habis).',
+          lastPoolError.toLowerCase().includes('kredit') ? 'Kredit Google Flow Habis' : 'Semua Akun Pool Gagal'
         );
         return;
       }
@@ -1574,7 +1947,7 @@ class OfficeOrchestrator {
     });
 
     // =========================================================================
-    // STAGE 3: AGEN UPLOAD + ANTI-SHADOWBAN JITTER ~1,200 - 1,800 tokens
+    // STAGE 3: DISTRIBUSI KE GRUP TELEGRAM (ATAU LEGACY TIKTOK AUTO-UPLOAD)
     // =========================================================================
     job.status = 'uploading';
     job.currentAgent = 'upload';
@@ -1583,21 +1956,45 @@ class OfficeOrchestrator {
       (a) => a.enabled && a.platform === job.targetPlatform
     );
     const chosenUploadAcc =
+      (job.targetUploadAccountId
+        ? platformAccounts.find((a) => a.id === job.targetUploadAccountId)
+        : undefined) ??
+      (state.config.selectedUploadAccountId
+        ? platformAccounts.find((a) => a.id === state.config.selectedUploadAccountId)
+        : undefined) ??
       platformAccounts.sort((a, b) => a.uploadedToday - b.uploadedToday)[0] ??
       state.uploadAccounts.find((a) => a.enabled) ??
       state.uploadAccounts[0];
 
-    const jitterSec = !state.config.antiShadowbanEnabled
-      ? 0
-      : state.config.fastUploadMode !== false
-      ? isFirstInBatch
-        ? 0
-        : randInt(20, 45)
-      : randInt(chosenUploadAcc.minDelaySec, chosenUploadAcc.maxDelaySec);
-    job.uploadDelaySec = jitterSec;
-    job.uploadAccountUsed = `${chosenUploadAcc.platform.toUpperCase()} (${chosenUploadAcc.handle})`;
+    const resolvedTg = this.resolveTelegramDestination(
+      state,
+      chosenUploadAcc,
+      undefined,
+      job.telegramAccountId
+    );
+    if (!job.telegramChatId && resolvedTg.chatId) {
+      job.telegramChatId = resolvedTg.chatId;
+      job.telegramTopicId = resolvedTg.topicId || null;
+      job.telegramGroupLabel = resolvedTg.label || null;
+    }
+    job.telegramAccountId = resolvedTg.account?.id || job.telegramAccountId || null;
+    job.telegramAccountUsed = resolvedTg.account?.label || job.telegramAccountUsed || null;
+    job.telegramDeliveryEngine = resolvedTg.authMode;
 
-    if (state.config.antiShadowbanEnabled && jitterSec > 0) {
+    const jitterSec =
+      isTelegramDelivery || !state.config.antiShadowbanEnabled
+        ? 0
+        : state.config.fastUploadMode !== false
+        ? isFirstInBatch
+          ? 0
+          : randInt(20, 45)
+        : randInt(chosenUploadAcc.minDelaySec, chosenUploadAcc.maxDelaySec);
+    job.uploadDelaySec = jitterSec;
+    job.uploadAccountUsed = isTelegramDelivery
+      ? `${chosenUploadAcc.handle} → TG (${resolvedTg.label || resolvedTg.chatId || 'Belum Diset'})`
+      : `${chosenUploadAcc.platform.toUpperCase()} (${chosenUploadAcc.handle})`;
+
+    if (!isTelegramDelivery && state.config.antiShadowbanEnabled && jitterSec > 0) {
       job.status = 'waiting_delay';
       chosenUploadAcc.status = 'waiting_jitter';
       this.setAgentStatus(
@@ -1642,19 +2039,72 @@ class OfficeOrchestrator {
     }
 
     job.status = 'uploading';
-    this.updateJobProgress(job.id, 76, `Mengunggah ke TikTok Studio & Keranjang Kuning (${chosenUploadAcc.handle})...`);
-    this.setAgentStatus('upload', 'mcp_call', `Posting ke ${chosenUploadAcc.handle}`);
+    this.updateJobProgress(
+      job.id,
+      78,
+      isTelegramDelivery
+        ? `Mengirim MP4 + Caption & ID Keranjang ke Telegram (${resolvedTg.label || chosenUploadAcc.handle})...`
+        : `Mengunggah ke TikTok Studio & Keranjang Kuning (${chosenUploadAcc.handle})...`
+    );
+    this.setAgentStatus(
+      'upload',
+      'mcp_call',
+      isTelegramDelivery
+        ? `Kirim ke Telegram (${resolvedTg.label || chosenUploadAcc.handle})`
+        : `Posting ke ${chosenUploadAcc.handle}`
+    );
 
     this.emitEvent({
       type: 'packet_transfer',
       fromNode: 'upload',
       toNode: 'mcp_rack',
       color: '#10b981',
-      label: `${useRealUpload ? 'Upload Nyata' : 'Upload'} ke ${chosenUploadAcc.platform.toUpperCase()} · ${chosenUploadAcc.handle}`,
+      label: isTelegramDelivery
+        ? `Kirim MP4 + Caption ke Telegram (${chosenUploadAcc.handle} -> ${resolvedTg.label || resolvedTg.chatId})`
+        : `${useRealUpload ? 'Upload Nyata' : 'Upload'} ke ${chosenUploadAcc.platform.toUpperCase()} · ${chosenUploadAcc.handle}`,
       jobId: job.id,
     });
 
-    if (useRealUpload) {
+    if (isTelegramDelivery && (useRealVideo || (job.videoFilePath && job.videoUrl))) {
+      try {
+        await this.executeTelegramDelivery({
+          state,
+          job,
+          chosenUploadAcc,
+          resolvedTg,
+          mp4Path: job.videoFilePath || '',
+        });
+      } catch (err) {
+        chosenUploadAcc.status = 'ready';
+        const msg = err instanceof TelegramDeliveryError ? err.message : err instanceof Error ? err.message : String(err);
+        if (resolvedTg.account) {
+          resolvedTg.account.lastError = msg;
+        }
+        this.bumpMcpMetric('telegram-mcp', 500, true);
+        this.failJobAndPauseBatch(
+          job,
+          'upload',
+          job.targetPlatform,
+          msg,
+          'Kirim ke Telegram Gagal'
+        );
+        return;
+      }
+    } else if (isTelegramDelivery) {
+      this.bumpMcpMetric('telegram-mcp', randInt(420, 720));
+      this.updateJobProgress(job.id, 88, `Simulasi kirim ke Telegram (${resolvedTg.label || chosenUploadAcc.handle})...`);
+      await this.delay(1200);
+      if (this.stopRequested) return;
+      job.uploadRemoteStatus = 'SIMULATED_TELEGRAM';
+      job.yellowBasketStatus = 'attached';
+      job.yellowBasketDetail = `Simulasi paket Telegram (${chosenUploadAcc.handle} -> ${resolvedTg.label || 'Grup Tele'})`;
+      this.appendJobLog(
+        job,
+        'upload',
+        'success',
+        `Simulasi kirim video + Caption + ID Keranjang ke Telegram (${job.uploadAccountUsed}).`
+      );
+    } else if (useRealUpload) {
       if (job.targetPlatform !== 'tiktok') {
         chosenUploadAcc.status = 'ready';
         this.failJobAndPauseBatch(
@@ -1879,6 +2329,18 @@ class OfficeOrchestrator {
       ? `Selesai 100% · Video ${job.durationSec}s + Keranjang Kuning`
       : `Selesai 100% · Video ${job.durationSec}s`;
 
+    // Mark matched catalog item as promoted so subsequent cycles pick fresh rising products
+    const doneKey = canonicalProductKey(job.productName, job.tiktokProductId);
+    for (const item of state.productCatalog) {
+      if (
+        (job.tiktokProductId && item.tiktokProductId === job.tiktokProductId) ||
+        canonicalProductKey(item.productName, item.tiktokProductId) === doneKey
+      ) {
+        item.promotionCount = (item.promotionCount ?? 0) + 1;
+        item.lastPromotedAt = job.completedAt;
+      }
+    }
+
     // Automatically prune old uploaded/excess videos to keep storage compact (default max 5 MP4s)
     const pruneResult = pruneStoredVideos(state);
     if (pruneResult.deletedFiles.length > 0) {
@@ -1993,6 +2455,219 @@ class OfficeOrchestrator {
     officeStore.persistNow();
     this.broadcastState();
     return result;
+  }
+
+  private applyFlowCreditSnapshot(account: GoogleFlowAccount, snap: FlowCreditSnapshot) {
+    if (typeof snap.credits === 'number') {
+      account.realCreditsRemaining = snap.credits;
+      if (snap.credits <= 0) {
+        account.status = 'insufficient_credits';
+        account.lastError = `Sisa 0 kredit Google Flow${snap.resetLabel ? ` (${snap.resetLabel})` : ''}`;
+      } else if (snap.credits >= 30 && account.status === 'insufficient_credits') {
+        account.status = 'active';
+        account.lastError = null;
+      }
+    }
+    if (snap.email) account.email = snap.email;
+    if (snap.planTier) account.planTier = snap.planTier;
+    if (snap.resetLabel) account.creditResetLabel = snap.resetLabel;
+    account.creditCheckedAt = snap.checkedAt;
+  }
+
+  public async checkFlowAccountCreditsNow(accountId?: string) {
+    const state = officeStore.getState();
+    const account =
+      (accountId ? state.flowAccounts.find((a) => a.id === accountId) : undefined) ??
+      state.flowAccounts[0];
+    if (!account) {
+      throw new Error('Akun Google Flow tidak ditemukan.');
+    }
+    const profileId = resolveFlowProfileId(account, state.config);
+    await closeProfileBrowser(profileId).catch(() => {});
+    const snap = await checkGoogleFlowAccountCredits(account, state.config);
+    this.applyFlowCreditSnapshot(account, snap);
+    account.cookieHealth = 'valid';
+    this.emitEvent({
+      type: 'state_sync',
+      fromNode: 'flow_pool',
+      color: snap.credits !== null && snap.credits < 30 ? '#f59e0b' : '#10b981',
+      label: `[Flow Kredit] ${account.label}: ${
+        snap.credits !== null ? `${snap.credits} kredit tersisa` : 'Dicek'
+      }`,
+      detail: `${snap.email || account.email}${snap.resetLabel ? ` · ${snap.resetLabel}` : ''}`,
+    });
+    officeStore.persistNow();
+    this.broadcastState();
+    return { account, snapshot: snap };
+  }
+
+  /**
+   * Shared delivery helper for Stage 3 and manual 1-click Telegram retries when an MP4 is already rendered.
+   */
+  private async executeTelegramDelivery(params: {
+    state: OfficeRuntimeState;
+    job: VideoJob;
+    chosenUploadAcc: OfficeRuntimeState['uploadAccounts'][number];
+    resolvedTg: ReturnType<OfficeOrchestrator['resolveTelegramDestination']>;
+    mp4Path: string;
+  }): Promise<TelegramSendResult> {
+    const { state, job, chosenUploadAcc, resolvedTg, mp4Path } = params;
+    const tgStart = Date.now();
+    const tgSrv = state.mcpServers.find((s) => s.id === 'telegram-mcp');
+    const hasTgMcpTool = tgSrv?.tools.some((t) => t.name === 'send_affiliate_video_telegram');
+    const useAsDoc = (state.config.telegramSendAsDocument ?? resolvedTg.account?.sendAsDocument ?? true) !== false;
+    let tgRes: TelegramSendResult;
+
+    if (mcpClientManager.isConnected('telegram-mcp') && hasTgMcpTool) {
+      if (resolvedTg.authMode === 'telegram_web') {
+        const tgProfId = resolvedTg.account ? resolveTelegramProfileId(resolvedTg.account) : 'tg-acc-1';
+        await closeProfileBrowser(tgProfId).catch(() => {});
+      }
+      officeStore.persistNow();
+      const mcpTg = await mcpClientManager.callTool<TelegramSendResult & { ok?: boolean }>(
+        'telegram-mcp',
+        'send_affiliate_video_telegram',
+        {
+          telegramAccountId: resolvedTg.account?.id,
+          chatId: resolvedTg.chatId,
+          targetQuery: resolvedTg.targetQuery,
+          topicId: resolvedTg.topicId,
+          groupLabel: resolvedTg.label,
+          accountHandle: chosenUploadAcc.handle,
+          mp4FilePath: mp4Path,
+          asDocument: useAsDoc,
+          jobId: job.id,
+          productName: job.productName,
+          priceIdr: job.priceIdr,
+          commissionPercent: job.commissionPercent,
+          videoTitle: job.videoTitle,
+          caption: job.caption,
+          hashtags: job.hashtags.slice(0, 5),
+          tiktokProductId: job.tiktokProductId,
+          tiktokShowcaseTitle: job.tiktokShowcaseTitle,
+          tiktokShopName: job.tiktokShopName,
+          tiktokProductQuery: job.tiktokProductQuery || job.productName,
+          productUrl: job.productUrl,
+          durationSec: job.durationSec,
+          skipStateWrite: true,
+        },
+        240_000
+      );
+      if (mcpTg.isError || !mcpTg.data?.messageId) {
+        throw new TelegramDeliveryError(mcpTg.rawText || 'Telegram MCP gagal mengirim video.');
+      }
+      tgRes = mcpTg.data;
+      this.bumpMcpMetric('telegram-mcp', Date.now() - tgStart);
+    } else {
+      tgRes = await deliverVideoToTelegramAccount({
+        account: resolvedTg.account,
+        fallbackBotToken: state.config.telegramBotToken,
+        chatId: resolvedTg.chatId,
+        targetQuery: resolvedTg.targetQuery,
+        topicId: resolvedTg.topicId,
+        groupLabel: resolvedTg.label,
+        accountHandle: chosenUploadAcc.handle,
+        mp4Path,
+        job,
+        asDocument: useAsDoc,
+      });
+      this.bumpMcpMetric('telegram-mcp', Date.now() - tgStart);
+    }
+
+    if (resolvedTg.account) {
+      resolvedTg.account.sentToday += 1;
+      resolvedTg.account.lastSentAt = new Date().toISOString();
+      resolvedTg.account.lastError = null;
+      resolvedTg.account.status = 'ready';
+    }
+    job.telegramChatId = tgRes.chatId;
+    job.telegramTopicId = tgRes.topicId || null;
+    job.telegramGroupLabel = resolvedTg.label || tgRes.chatId;
+    job.telegramMessageId = tgRes.messageId;
+    job.uploadPublishId = `tg-${tgRes.messageId}`;
+    job.uploadRemoteStatus = 'SENT_TO_TELEGRAM';
+    job.yellowBasketStatus = job.tiktokProductId ? 'attached' : 'draft_pending';
+    job.yellowBasketDetail = tgRes.detail;
+    this.appendJobLog(job, 'upload', 'success', `${tgRes.detail} (Msg ID: ${tgRes.messageId})`);
+    return tgRes;
+  }
+
+  /**
+   * Re-send an already rendered local MP4 job directly to its assigned Telegram destination
+   * without re-generating the video in Google Flow.
+   */
+  public async resendJobToTelegram(jobId: string): Promise<{ job: VideoJob; result: TelegramSendResult }> {
+    const state = officeStore.getState();
+    const job = state.jobs.find((j) => j.id === jobId);
+    if (!job) {
+      throw new Error('JOB_NOT_FOUND');
+    }
+
+    const diskPath =
+      (job.videoFilePath && fs.existsSync(job.videoFilePath) ? job.videoFilePath : '') ||
+      (job.videoUrl?.startsWith('/api/videos/')
+        ? path.resolve(process.cwd(), 'data', 'videos', path.basename(job.videoUrl))
+        : '');
+    if (!diskPath || !fs.existsSync(diskPath)) {
+      throw new Error('File MP4 video belum tersimpan di disk untuk job ini.');
+    }
+
+    const chosenUploadAcc =
+      (job.targetUploadAccountId
+        ? state.uploadAccounts.find((a) => a.id === job.targetUploadAccountId)
+        : undefined) ??
+      (state.config.selectedUploadAccountId
+        ? state.uploadAccounts.find((a) => a.id === state.config.selectedUploadAccountId)
+        : undefined) ??
+      state.uploadAccounts[0];
+    if (!chosenUploadAcc) {
+      throw new Error('Akun TikTok pengirim tidak ditemukan.');
+    }
+
+    const resolvedTg = this.resolveTelegramDestination(
+      state,
+      chosenUploadAcc,
+      undefined,
+      job.telegramAccountId || undefined
+    );
+    const wasCompleted = job.status === 'completed';
+
+    try {
+      const tgRes = await this.executeTelegramDelivery({
+        state,
+        job,
+        chosenUploadAcc,
+        resolvedTg,
+        mp4Path: diskPath,
+      });
+      chosenUploadAcc.status = 'ready';
+      chosenUploadAcc.uploadedToday += 1;
+      chosenUploadAcc.lastUploadedAt = new Date().toISOString();
+      job.videoFilePath = diskPath;
+      job.status = 'completed';
+      job.currentAgent = null;
+      job.errorMessage = null;
+      job.progressPercent = 100;
+      job.progressStageLabel = `Selesai 100% · Terkirim ke Telegram (${resolvedTg.label || tgRes.chatId})`;
+      job.completedAt = new Date().toISOString();
+      if (!wasCompleted) {
+        state.metrics.videosCompleted += 1;
+      }
+      officeStore.persistNow();
+      this.broadcastState();
+      return { job, result: tgRes };
+    } catch (err) {
+      chosenUploadAcc.status = 'ready';
+      const msg = err instanceof Error ? err.message : String(err);
+      if (resolvedTg.account) {
+        resolvedTg.account.lastError = msg;
+      }
+      job.errorMessage = msg;
+      job.progressStageLabel = 'Gagal: Kirim Ulang Telegram';
+      officeStore.persistNow();
+      this.broadcastState();
+      throw err;
+    }
   }
 }
 

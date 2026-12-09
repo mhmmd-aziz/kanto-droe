@@ -11,7 +11,20 @@ export async function apiRequest<T = unknown>(
   });
   if (!resp.ok) {
     const errText = await resp.text();
-    throw new Error(errText || `HTTP ${resp.status}`);
+    let message = errText;
+    try {
+      const parsed = JSON.parse(errText) as { message?: string; error?: string };
+      message = parsed.message || parsed.error || errText;
+    } catch {
+      if (errText.trim().startsWith('<')) {
+        const preMatch = errText.match(/<pre>([\s\S]*?)<\/pre>/i);
+        const rawSummary = (preMatch?.[1] || `HTTP ${resp.status}`).replace(/<[^>]+>/g, '').trim();
+        message = rawSummary.includes('Cannot ')
+          ? `Server API port 3001 masih versi lama (${rawSummary}). Tutup lalu jalankan ulang START-KANTOR-AI.bat.`
+          : rawSummary;
+      }
+    }
+    throw new Error(message || `HTTP ${resp.status}`);
   }
   return resp.json() as Promise<T>;
 }

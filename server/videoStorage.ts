@@ -97,9 +97,11 @@ export function pruneStoredVideos(
     }
   }
 
-  // Pass 3: Keep failed MP4s only within remaining spare quota (max 2, never pushing total above maxKeepUploaded)
+  // Pass 3: Always retain up to MAX_FAILED_MP4_KEEP recent failed MP4s for 1-click Telegram resend,
+  // unless an explicit manual cleanup requested 0 saved files.
   let keptFailed = 0;
-  const maxFailedAllowed = maxKeepUploaded === 0 ? 0 : Math.min(MAX_FAILED_MP4_KEEP, Math.max(0, maxKeepUploaded - keptCompleted));
+  const maxFailedAllowed =
+    overrideMaxKeep === 0 || clearScreenshots ? 0 : MAX_FAILED_MP4_KEEP;
   for (const job of jobsNewestFirst) {
     if (job.status !== 'failed') continue;
     const mp4Name = extractJobMp4Name(job.videoFilePath, job.videoUrl);

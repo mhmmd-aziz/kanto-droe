@@ -121,12 +121,35 @@ export interface GoogleFlowAccount {
   profileDir?: string;
   dailyLimit: number;
   usedToday: number;
+  realCreditsRemaining?: number | null;
+  creditResetLabel?: string | null;
+  creditCheckedAt?: string | null;
+  planTier?: string | null;
   status: FlowAccountStatus;
   cookieHealth: 'valid' | 'expiring' | 'needs_refresh';
   cooldownUntil: string | null;
   lastUsedAt: string | null;
   lastError: string | null;
   rotationsToday: number;
+}
+
+export type TelegramAuthMode = 'telegram_web' | 'bot_token';
+
+export interface TelegramAccount {
+  id: string;
+  label: string;
+  authMode: TelegramAuthMode;
+  profileDir?: string;
+  botToken?: string;
+  botUsername?: string;
+  defaultTarget?: string;
+  defaultTopicId?: string;
+  sendAsDocument?: boolean;
+  enabled: boolean;
+  sentToday: number;
+  lastSentAt?: string | null;
+  lastError?: string | null;
+  status: 'ready' | 'needs_login' | 'error' | 'disabled';
 }
 
 export interface UploadAccount {
@@ -136,6 +159,11 @@ export interface UploadAccount {
   profileDir?: string;
   tiktokAccessToken?: string;
   publishMode?: 'draft' | 'publish';
+  telegramAccountId?: string;
+  telegramGroupId?: string;
+  telegramChatId?: string;
+  telegramTopicId?: string;
+  telegramGroupLabel?: string;
   enabled: boolean;
   minDelaySec: number;
   maxDelaySec: number;
@@ -144,6 +172,17 @@ export interface UploadAccount {
   status: 'ready' | 'waiting_jitter' | 'cooldown';
   nextAllowedAt: string | null;
   lastUploadedAt: string | null;
+}
+
+export interface TelegramGroupTarget {
+  id: string;
+  label: string;
+  chatId: string;
+  targetQuery?: string;
+  topicId?: string;
+  telegramAccountId?: string;
+  chatType?: string;
+  createdAt?: string;
 }
 
 export interface McpToolInfo {
@@ -212,6 +251,7 @@ export interface VideoJob {
   productUrl?: string;
   tiktokProductId?: string;
   tiktokShowcaseTitle?: string;
+  tiktokShopName?: string;
   tiktokProductQuery?: string;
   productImagePath?: string;
   productImageUrl?: string;
@@ -231,6 +271,15 @@ export interface VideoJob {
   revisionLoops: number;
   flowAccountUsed: string | null;
   uploadAccountUsed: string | null;
+  targetFlowAccountId?: string | null;
+  targetUploadAccountId?: string | null;
+  telegramAccountId?: string | null;
+  telegramAccountUsed?: string | null;
+  telegramDeliveryEngine?: TelegramAuthMode;
+  telegramChatId?: string | null;
+  telegramTopicId?: string | null;
+  telegramGroupLabel?: string | null;
+  telegramMessageId?: string | null;
   uploadDelaySec: number;
   durationSec: number;
   videoUrl: string | null;
@@ -286,6 +335,14 @@ export interface ProductSeed {
   researchSource?: ProductResearchSource;
   soldCountLabel?: string;
   potentialReason?: string;
+  weeklyTrendStatus?: 'green_rising' | 'steady' | 'saturated';
+  weeklyGrowthScore?: number;
+  weeklyGrowthLabel?: string;
+  creatorCompetitionCount?: number;
+  demandVsCreatorRatio?: number;
+  isSaturated?: boolean;
+  promotionCount?: number;
+  lastPromotedAt?: string;
   fetchedAt?: string;
 }
 
@@ -327,6 +384,13 @@ export interface OfficeConfig {
   platformMode: PlatformMode;
   videoEngine: VideoEngineMode;
   tiktokUploadEngine: TiktokUploadEngineMode;
+  deliveryMode?: 'telegram' | 'tiktok_auto';
+  telegramBotToken?: string;
+  telegramSendAsDocument?: boolean;
+  selectedFlowAccountId?: string;
+  selectedUploadAccountId?: string;
+  selectedTelegramAccountId?: string;
+  selectedTelegramGroupId?: string;
   veoModel: VeoModelId;
   tiktokPublishMode: 'draft' | 'publish';
   tiktokPrivacyLevel: 'SELF_ONLY' | 'MUTUAL_FOLLOW_FRIENDS' | 'PUBLIC_TO_EVERYONE';
@@ -382,6 +446,8 @@ export interface OfficeRuntimeState {
   skills: SkillDefinition[];
   flowAccounts: GoogleFlowAccount[];
   uploadAccounts: UploadAccount[];
+  telegramAccounts?: TelegramAccount[];
+  telegramGroups?: TelegramGroupTarget[];
   mcpServers: McpServerInfo[];
   productCatalog: ProductSeed[];
   jobs: VideoJob[];
@@ -389,4 +455,7 @@ export interface OfficeRuntimeState {
   reminders: OfficeReminder[];
   chatHistory: Record<string, ChatMessage[]>;
   metrics: OfficeDailyMetrics;
+  productSnapshots?: Record<string, Array<{ stockNum: number; recordedAt: string }>>;
+  researchCursor?: number;
+  lastTopProductIds?: string[];
 }

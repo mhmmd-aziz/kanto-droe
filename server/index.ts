@@ -13,6 +13,7 @@ import type {
   OfficeConfig,
   ProductSeed,
   SkillDefinition,
+  TelegramAccount,
   UploadAccount,
   WorkerNodeId,
 } from '../shared/types';
@@ -29,12 +30,22 @@ import {
   closeProfileBrowser,
   findBrowserExecutable,
   getBrowserProfileStatus,
+  getWindowsDesktopContext,
   logoutBrowserProfile,
   openInteractiveLoginWindow,
+  type ProfileSessionStatus,
   resolveFlowProfileId,
+  resolveTelegramProfileId,
   resolveTiktokProfileId,
   verifyProfileSession,
 } from './providers/browserSession';
+import { describeUploadedModelPhoto } from './skillDesigner';
+import {
+  discoverTelegramGroups,
+  discoverTelegramWebChats,
+  testTelegramDestination,
+  testTelegramWebDestination,
+} from './providers/telegramSender';
 import { mcpClientManager } from './mcpClientManager';
 
 const PORT = Number(process.env.PORT || 3001);
@@ -80,13 +91,68 @@ app.post('/api/research/tiktok-real', async (req, res) => {
   }
 });
 
+function applyRunSelection(body: unknown) {
+  if (!body || typeof body !== 'object') return;
+  const { flowAccountId, uploadAccountId, telegramAccountId, telegramGroupId } = body as {
+    flowAccountId?: string;
+    uploadAccountId?: string;
+    telegramAccountId?: string;
+    telegramGroupId?: string;
+  };
+  const state = officeStore.getState();
+  let changed = false;
+  if (typeof flowAccountId === 'string' && flowAccountId.trim()) {
+    state.config.selectedFlowAccountId = flowAccountId.trim();
+    changed = true;
+  }
+  if (typeof uploadAccountId === 'string' && uploadAccountId.trim()) {
+    state.config.selectedUploadAccountId = uploadAccountId.trim();
+    changed = true;
+  }
+  if (typeof telegramAccountId === 'string' && telegramAccountId.trim()) {
+    state.config.selectedTelegramAccountId = telegramAccountId.trim();
+    changed = true;
+  }
+  if (typeof telegramGroupId === 'string') {
+    state.config.selectedTelegramGroupId = telegramGroupId.trim();
+    changed = true;
+  }
+  if (changed) {
+    officeStore.scheduleSave();
+  }
+}
+
 app.post('/api/batch/start', (req, res) => {
+  applyRunSelection(req.body);
   const count = typeof req.body?.count === 'number' ? Math.max(1, Math.min(100, req.body.count)) : undefined;
   officeOrchestrator.startBatch(count);
   res.json({ ok: true, state: officeStore.getPublicState() });
 });
 
+app.post('/api/batch/selected', (req, res) => {
+  applyRunSelection(req.body);
+  const productIds = Array.isArray(req.body?.productIds)
+    ? req.body.productIds.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+    : [];
+  if (productIds.length === 0) {
+    res.status(400).json({ error: 'Pilih minimal 1 produk dari daftar riset terlebih dahulu.' });
+    return;
+  }
+  const result = officeOrchestrator.startSelectedProductsBatch(productIds);
+  if (!result.started) {
+    res.status(409).json({ error: result.error || 'Gagal memulai batch produk terpilih.' });
+    return;
+  }
+  res.json({
+    ok: true,
+    queuedCount: result.queuedCount,
+    queuedProducts: result.queuedProducts.map((p) => ({ id: p.id, productName: p.productName })),
+    state: officeStore.getPublicState(),
+  });
+});
+
 app.post('/api/batch/top', (req, res) => {
+  applyRunSelection(req.body);
   const count = typeof req.body?.count === 'number' ? Math.max(1, Math.min(20, req.body.count)) : 5;
   const niche = typeof req.body?.niche === 'string' ? req.body.niche.trim() : undefined;
   const publishMode = req.body?.publishMode === 'publish' ? 'publish' : req.body?.publishMode === 'draft' ? 'draft' : undefined;
@@ -103,6 +169,7 @@ app.post('/api/batch/top', (req, res) => {
 });
 
 app.post('/api/batch/single', (req, res) => {
+  applyRunSelection(req.body);
   if (typeof req.body?.productId === 'string' && req.body.productId.trim()) {
     officeOrchestrator.enqueuePriorityProduct(req.body.productId.trim());
   }
@@ -148,6 +215,10 @@ app.patch('/api/config', (req, res) => {
     typeof patch.tiktokAccessToken === 'string' && !patch.tiktokAccessToken.startsWith('••••')
       ? patch.tiktokAccessToken.trim()
       : state.config.tiktokAccessToken;
+  const nextTelegramToken =
+    typeof patch.telegramBotToken === 'string' && !patch.telegramBotToken.startsWith('••••')
+      ? patch.telegramBotToken.trim()
+      : state.config.telegramBotToken;
 
   const normalizedMaxSaved =
     typeof patch.maxSavedUploadedVideos === 'number' && Number.isFinite(patch.maxSavedUploadedVideos)
@@ -161,6 +232,7 @@ app.patch('/api/config', (req, res) => {
     geminiApiKey: nextGemini,
     anthropicApiKey: nextAnthropic,
     tiktokAccessToken: nextTiktokToken,
+    telegramBotToken: nextTelegramToken,
   };
   if (typeof patch.maxSavedUploadedVideos === 'number') {
     pruneStoredVideos(state, normalizedMaxSaved);
@@ -346,10 +418,33 @@ app.post('/api/flow-accounts/recharge', (_req, res) => {
   res.json({ ok: true });
 });
 
-// Upload Accounts & Anti-Shadowban Config
+app.post('/api/flow-accounts/:id/check-credits', async (req, res) => {
+  try {
+    const out = await officeOrchestrator.checkFlowAccountCreditsNow(req.params.id);
+    res.json({ ok: true, account: out.account, snapshot: out.snapshot, state: officeStore.getPublicState() });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      message: err instanceof Error ? err.message : 'Gagal membaca saldo kredit Google Flow.',
+    });
+  }
+});
+
+// Upload Accounts & Anti-Shadowban + Telegram Destination Config
 app.post('/api/upload-accounts', (req, res) => {
   const state = officeStore.getState();
-  const { handle, platform, minDelaySec, maxDelaySec, publishMode } = req.body as Partial<UploadAccount>;
+  const {
+    handle,
+    platform,
+    minDelaySec,
+    maxDelaySec,
+    publishMode,
+    telegramAccountId,
+    telegramGroupId,
+    telegramChatId,
+    telegramTopicId,
+    telegramGroupLabel,
+  } = req.body as Partial<UploadAccount>;
   if (!handle?.trim()) {
     res.status(400).json({ error: 'Handle akun (misal @toko.anda) wajib diisi' });
     return;
@@ -362,6 +457,11 @@ app.post('/api/upload-accounts', (req, res) => {
     handle: normalizedHandle,
     profileDir: id,
     publishMode: publishMode === 'publish' ? 'publish' : state.config.tiktokPublishMode || 'draft',
+    telegramAccountId: telegramAccountId?.trim() || undefined,
+    telegramGroupId: telegramGroupId?.trim() || undefined,
+    telegramChatId: telegramChatId?.trim() || undefined,
+    telegramTopicId: telegramTopicId?.trim() || undefined,
+    telegramGroupLabel: telegramGroupLabel?.trim() || undefined,
     enabled: true,
     minDelaySec: typeof minDelaySec === 'number' && minDelaySec >= 10 ? minDelaySec : 180,
     maxDelaySec: typeof maxDelaySec === 'number' && maxDelaySec >= 30 ? maxDelaySec : 420,
@@ -372,6 +472,9 @@ app.post('/api/upload-accounts', (req, res) => {
     lastUploadedAt: null,
   };
   state.uploadAccounts.push(newAcc);
+  if (!state.config.selectedUploadAccountId && newAcc.platform === 'tiktok') {
+    state.config.selectedUploadAccountId = newAcc.id;
+  }
   officeStore.persistNow();
   officeOrchestrator.broadcastState();
   res.json({ ok: true, account: newAcc });
@@ -392,7 +495,7 @@ app.patch('/api/upload-accounts/:id', (req, res) => {
         : patch.tiktokAccessToken.trim() || undefined
       : acc.tiktokAccessToken;
   Object.assign(acc, patch, { tiktokAccessToken: preservedToken });
-  officeStore.scheduleSave();
+  officeStore.persistNow();
   officeOrchestrator.broadcastState();
   res.json({ ok: true, account: acc });
 });
@@ -410,13 +513,397 @@ app.delete('/api/upload-accounts/:id', (req, res) => {
     return;
   }
   state.uploadAccounts = state.uploadAccounts.filter((a) => a.id !== req.params.id);
+  if (state.config.selectedUploadAccountId === req.params.id) {
+    state.config.selectedUploadAccountId = state.uploadAccounts.find((a) => a.platform === 'tiktok')?.id;
+  }
   officeStore.persistNow();
   officeOrchestrator.broadcastState();
   res.json({ ok: true });
 });
 
+function syncProfileIdentityToStore(profileId: string, st: ProfileSessionStatus): boolean {
+  const state = officeStore.getState();
+  let changed = false;
+
+  if (st.tiktokLoggedIn && st.tiktokHandle) {
+    for (const acc of state.uploadAccounts) {
+      if (acc.platform === 'tiktok' && resolveTiktokProfileId(acc, state.config) === profileId) {
+        if (acc.handle !== st.tiktokHandle) {
+          acc.handle = st.tiktokHandle;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (st.telegramLoggedIn && st.telegramName) {
+    for (const tgAcc of state.telegramAccounts ?? []) {
+      if (resolveTelegramProfileId(tgAcc) === profileId) {
+        if (tgAcc.botUsername !== st.telegramName) {
+          tgAcc.botUsername = st.telegramName;
+          changed = true;
+        }
+        if (tgAcc.label === 'Telegram Utama' && !tgAcc.label.includes(st.telegramName)) {
+          tgAcc.label = `Telegram (${st.telegramName})`;
+          changed = true;
+        }
+        if (tgAcc.status !== 'ready') {
+          tgAcc.status = 'ready';
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (changed) {
+    officeStore.persistNow();
+  }
+  return changed;
+}
+
+app.post('/api/upload-accounts/:id/check-profile', async (req, res) => {
+  try {
+    const state = officeStore.getState();
+    const acc = state.uploadAccounts.find((a) => a.id === req.params.id);
+    if (!acc || acc.platform !== 'tiktok') {
+      res.status(404).json({ error: 'Akun TikTok tidak ditemukan.' });
+      return;
+    }
+    const profileId = resolveTiktokProfileId(acc, state.config);
+    if (req.body?.closeIfOpen) {
+      await closeProfileBrowser(profileId).catch(() => {});
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    const st = await verifyProfileSession(profileId, { refreshIdentity: true });
+    if (st.tiktokLoggedIn && st.tiktokHandle) {
+      syncProfileIdentityToStore(profileId, st);
+    }
+    officeOrchestrator.broadcastState();
+    res.json({
+      ok: true,
+      profileId,
+      account: acc,
+      status: st,
+      state: officeStore.getPublicState(),
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal memeriksa username TikTok di Chrome.',
+    });
+  }
+});
+
+// Telegram Multi-Account Pool (Chrome QR Web / Bot Token)
+app.post('/api/telegram-accounts', (req, res) => {
+  const state = officeStore.getState();
+  const {
+    label,
+    authMode,
+    botToken,
+    defaultTarget,
+    defaultTopicId,
+    sendAsDocument,
+  } = req.body as Partial<TelegramAccount>;
+  if (!label?.trim()) {
+    res.status(400).json({ error: 'Nama / Label akun Telegram wajib diisi (misal: Telegram Ali).' });
+    return;
+  }
+  if (!state.telegramAccounts) state.telegramAccounts = [];
+  const mode = authMode === 'bot_token' ? 'bot_token' : 'telegram_web';
+  const cleanToken = botToken && !botToken.startsWith('••••') ? botToken.trim() : '';
+  const id = `tg-acc-${Date.now().toString(36)}`;
+  const newAcc: TelegramAccount = {
+    id,
+    label: label.trim(),
+    authMode: mode,
+    profileDir: id,
+    botToken: cleanToken || undefined,
+    defaultTarget: defaultTarget?.trim() || (mode === 'telegram_web' ? 'Saved Messages' : ''),
+    defaultTopicId: defaultTopicId?.trim() || undefined,
+    sendAsDocument: Boolean(sendAsDocument),
+    enabled: true,
+    sentToday: 0,
+    lastSentAt: null,
+    lastError: null,
+    status: mode === 'bot_token' ? (cleanToken ? 'ready' : 'needs_login') : 'needs_login',
+  };
+  state.telegramAccounts.push(newAcc);
+  state.config.selectedTelegramAccountId = newAcc.id;
+  officeStore.persistNow();
+  officeOrchestrator.broadcastState();
+  const pubState = officeStore.getPublicState();
+  const maskedAcc = pubState.telegramAccounts?.find((a) => a.id === newAcc.id) || newAcc;
+  res.json({ ok: true, account: maskedAcc, state: pubState });
+});
+
+app.patch('/api/telegram-accounts/:id', (req, res) => {
+  const state = officeStore.getState();
+  const list = state.telegramAccounts ?? [];
+  const acc = list.find((a) => a.id === req.params.id);
+  if (!acc) {
+    res.status(404).json({ error: 'Akun Telegram tidak ditemukan.' });
+    return;
+  }
+  const patch = req.body as Partial<TelegramAccount>;
+  const preservedToken =
+    typeof patch.botToken === 'string'
+      ? patch.botToken.startsWith('••••')
+        ? acc.botToken
+        : patch.botToken.trim() || undefined
+      : acc.botToken;
+
+  const nextMode = patch.authMode === 'bot_token' || patch.authMode === 'telegram_web' ? patch.authMode : acc.authMode;
+  const profSt = getBrowserProfileStatus(resolveTelegramProfileId(acc));
+  const nextStatus =
+    patch.enabled === false
+      ? 'disabled'
+      : nextMode === 'bot_token'
+      ? preservedToken
+        ? 'ready'
+        : 'needs_login'
+      : profSt.telegramLoggedIn
+      ? 'ready'
+      : 'needs_login';
+
+  Object.assign(acc, patch, {
+    authMode: nextMode,
+    botToken: preservedToken,
+    status: nextStatus,
+  });
+  officeStore.persistNow();
+  officeOrchestrator.broadcastState();
+  const pubState = officeStore.getPublicState();
+  const maskedAcc = pubState.telegramAccounts?.find((a) => a.id === acc.id) || acc;
+  res.json({ ok: true, account: maskedAcc, state: pubState });
+});
+
+app.delete('/api/telegram-accounts/:id', (req, res) => {
+  const state = officeStore.getState();
+  const list = state.telegramAccounts ?? [];
+  const target = list.find((a) => a.id === req.params.id);
+  if (!target) {
+    res.status(404).json({ error: 'Akun Telegram tidak ditemukan.' });
+    return;
+  }
+  if (list.length <= 1) {
+    res.status(400).json({ error: 'Minimal sisakan 1 akun Telegram.' });
+    return;
+  }
+  state.telegramAccounts = list.filter((a) => a.id !== req.params.id);
+  for (const u of state.uploadAccounts) {
+    if (u.telegramAccountId === req.params.id) {
+      u.telegramAccountId = undefined;
+    }
+  }
+  if (state.config.selectedTelegramAccountId === req.params.id) {
+    state.config.selectedTelegramAccountId = state.telegramAccounts[0]?.id || '';
+  }
+  officeStore.persistNow();
+  officeOrchestrator.broadcastState();
+  res.json({ ok: true, state: officeStore.getPublicState() });
+});
+
+// Telegram Groups & Bot/Chrome Discovery/Test
+app.post('/api/telegram-groups', (req, res) => {
+  const state = officeStore.getState();
+  const { label, chatId, targetQuery, topicId, telegramAccountId, bindUploadAccountId } = req.body as {
+    label?: string;
+    chatId?: string;
+    targetQuery?: string;
+    topicId?: string;
+    telegramAccountId?: string;
+    bindUploadAccountId?: string;
+  };
+  const effectiveChat = chatId?.trim() || targetQuery?.trim() || '';
+  if (!effectiveChat) {
+    res.status(400).json({ error: 'Nama grup / username / Chat ID Grup Telegram wajib diisi.' });
+    return;
+  }
+  const cleanChat = effectiveChat;
+  const cleanQuery = targetQuery?.trim() || cleanChat;
+  const cleanTopic = topicId?.trim() || undefined;
+  const acctScope = telegramAccountId?.trim() || state.config.selectedTelegramAccountId || undefined;
+  const groupId = `tg-${cleanChat.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24) || 'chat'}${cleanTopic ? `-t${cleanTopic}` : ''}`;
+  if (!state.telegramGroups) state.telegramGroups = [];
+  const existing = state.telegramGroups.find((g) => g.id === groupId);
+  const nextLabel = label?.trim() || existing?.label || `${cleanChat}${cleanTopic ? ` · Topik #${cleanTopic}` : ''}`;
+  let savedGroup = existing;
+  if (existing) {
+    existing.label = nextLabel;
+    existing.chatId = cleanChat;
+    existing.targetQuery = cleanQuery;
+    existing.topicId = cleanTopic;
+    existing.telegramAccountId = acctScope;
+  } else {
+    savedGroup = {
+      id: groupId,
+      label: nextLabel,
+      chatId: cleanChat,
+      targetQuery: cleanQuery,
+      topicId: cleanTopic,
+      telegramAccountId: acctScope,
+      chatType: cleanChat.startsWith('-') ? 'supergroup' : 'chat',
+      createdAt: new Date().toISOString(),
+    };
+    state.telegramGroups.push(savedGroup);
+  }
+  if (bindUploadAccountId) {
+    const acc = state.uploadAccounts.find((a) => a.id === bindUploadAccountId);
+    if (acc) {
+      acc.telegramGroupId = groupId;
+      acc.telegramChatId = cleanChat;
+      acc.telegramTopicId = cleanTopic;
+      acc.telegramGroupLabel = nextLabel;
+      if (acctScope) acc.telegramAccountId = acctScope;
+    }
+    state.config.selectedTelegramGroupId = groupId;
+  }
+  officeStore.persistNow();
+  officeOrchestrator.broadcastState();
+  res.json({ ok: true, group: savedGroup, state: officeStore.getPublicState() });
+});
+
+app.delete('/api/telegram-groups/:id', (req, res) => {
+  const state = officeStore.getState();
+  state.telegramGroups = (state.telegramGroups ?? []).filter((g) => g.id !== req.params.id);
+  for (const acc of state.uploadAccounts) {
+    if (acc.telegramGroupId === req.params.id) {
+      acc.telegramGroupId = undefined;
+    }
+  }
+  if (state.config.selectedTelegramGroupId === req.params.id) {
+    state.config.selectedTelegramGroupId = '';
+  }
+  officeStore.persistNow();
+  officeOrchestrator.broadcastState();
+  res.json({ ok: true, state: officeStore.getPublicState() });
+});
+
+app.post('/api/telegram/discover-chats', async (req, res) => {
+  try {
+    const state = officeStore.getState();
+    const accId =
+      typeof req.body?.telegramAccountId === 'string' && req.body.telegramAccountId.trim()
+        ? req.body.telegramAccountId.trim()
+        : state.config.selectedTelegramAccountId;
+    const acc = (state.telegramAccounts ?? []).find((a) => a.id === accId);
+    const rawToken = typeof req.body?.botToken === 'string' ? req.body.botToken.trim() : '';
+    const token =
+      rawToken && !rawToken.startsWith('••••')
+        ? rawToken
+        : acc?.botToken || state.config.telegramBotToken || '';
+
+    if (acc && rawToken && !rawToken.startsWith('••••')) {
+      acc.botToken = rawToken;
+      acc.authMode = 'bot_token';
+      acc.status = 'ready';
+    } else if (!acc && rawToken && !rawToken.startsWith('••••')) {
+      state.config.telegramBotToken = rawToken;
+    }
+
+    let foundUsername = '';
+    let detectedGroups: typeof state.telegramGroups = [];
+    const useBot = acc ? acc.authMode === 'bot_token' : Boolean(token);
+
+    if (useBot) {
+      const found = await discoverTelegramGroups(token);
+      foundUsername = found.botUsername;
+      detectedGroups = found.groups.map((g) => ({ ...g, telegramAccountId: acc?.id }));
+      if (acc) {
+        acc.botUsername = found.botUsername;
+        acc.status = 'ready';
+      }
+    } else {
+      const profileId = acc ? resolveTelegramProfileId(acc) : 'tg-acc-1';
+      await closeProfileBrowser(profileId).catch(() => {});
+      const found = await discoverTelegramWebChats(profileId, acc?.id);
+      foundUsername = found.accountName;
+      detectedGroups = found.groups;
+      if (acc) {
+        acc.botUsername = found.accountName;
+        acc.status = 'ready';
+      }
+    }
+
+    if (!state.telegramGroups) state.telegramGroups = [];
+    for (const grp of detectedGroups) {
+      const idx = state.telegramGroups.findIndex((existing) => existing.id === grp.id);
+      if (idx >= 0) {
+        state.telegramGroups[idx] = { ...state.telegramGroups[idx], ...grp };
+      } else {
+        state.telegramGroups.push(grp);
+      }
+    }
+    officeStore.persistNow();
+    officeOrchestrator.broadcastState();
+    res.json({
+      ok: true,
+      authMode: useBot ? 'bot_token' : 'telegram_web',
+      botUsername: foundUsername,
+      groups: detectedGroups,
+      state: officeStore.getPublicState(),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mendeteksi grup Telegram' });
+  }
+});
+
+app.post('/api/telegram/test', async (req, res) => {
+  try {
+    const state = officeStore.getState();
+    const accId =
+      typeof req.body?.telegramAccountId === 'string' && req.body.telegramAccountId.trim()
+        ? req.body.telegramAccountId.trim()
+        : state.config.selectedTelegramAccountId;
+    const acc = (state.telegramAccounts ?? []).find((a) => a.id === accId);
+    const rawToken = typeof req.body?.botToken === 'string' ? req.body.botToken.trim() : '';
+    const token =
+      rawToken && !rawToken.startsWith('••••')
+        ? rawToken
+        : acc?.botToken || state.config.telegramBotToken || '';
+    const chatId =
+      (typeof req.body?.chatId === 'string' ? req.body.chatId.trim() : '') ||
+      acc?.defaultTarget?.trim() ||
+      '';
+    const topicId =
+      (typeof req.body?.topicId === 'string' ? req.body.topicId.trim() : '') ||
+      acc?.defaultTopicId ||
+      undefined;
+
+    const useBot = acc ? acc.authMode === 'bot_token' : Boolean(token);
+    if (useBot) {
+      const out = await testTelegramDestination({ botToken: token, chatId, topicId });
+      res.json({ ok: true, authMode: 'bot_token', ...out });
+    } else {
+      const profileId = acc ? resolveTelegramProfileId(acc) : 'tg-acc-1';
+      await closeProfileBrowser(profileId).catch(() => {});
+      const matchedGroup = (state.telegramGroups ?? []).find(
+        (g) => g.chatId === chatId || g.id === chatId || g.label === chatId
+      );
+      const out = await testTelegramWebDestination({
+        profileId,
+        chatId: matchedGroup?.chatId || chatId || 'Saved Messages',
+        targetQuery: matchedGroup?.targetQuery || matchedGroup?.label || chatId || 'Saved Messages',
+      });
+      res.json({ ok: true, authMode: 'telegram_web', ...out });
+    }
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengirim pesan tes ke Telegram' });
+  }
+});
+
+app.post('/api/jobs/:id/resend-telegram', async (req, res) => {
+  try {
+    const out = await officeOrchestrator.resendJobToTelegram(req.params.id);
+    res.json({ ok: true, ...out, state: officeStore.getPublicState() });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Gagal mengirim ulang video ke Telegram';
+    res.status(msg === 'JOB_NOT_FOUND' ? 404 : 400).json({ error: msg });
+  }
+});
+
 // Upload & Serve Model (Cewek) + Product Reference Photos
-app.post('/api/assets/upload', (req, res) => {
+app.post('/api/assets/upload', async (req, res) => {
   try {
     const { kind, fileName, dataUrl, setAsDefaultModel } = req.body as {
       kind?: 'model' | 'product';
@@ -455,6 +942,14 @@ app.post('/api/assets/upload', (req, res) => {
       const state = officeStore.getState();
       state.config.defaultModelImagePath = filePath;
       state.config.defaultModelImageUrl = publicUrl;
+      state.config.defaultModelDescription = 'wanita muda Indonesia sesuai persis foto referensi model yang diunggah';
+      const described = await describeUploadedModelPhoto({
+        imagePath: filePath,
+        geminiApiKey: state.config.geminiApiKey,
+      }).catch(() => null);
+      if (described) {
+        state.config.defaultModelDescription = described;
+      }
       officeStore.persistNow();
       officeOrchestrator.broadcastState();
     }
@@ -546,8 +1041,20 @@ app.get('/api/readiness', (_req, res) => {
   res.json({
     browserName: browser.name,
     browserExecutableFound: Boolean(browser.executablePath),
+    desktopSession: getWindowsDesktopContext(),
     sharedBrowserProfile: shared,
     sharedStatus,
+    deliveryMode: state.config.deliveryMode || 'telegram',
+    supportsProfileCheck: true,
+    telegramBotConfigured: Boolean(
+      state.config.telegramBotToken?.trim() ||
+        (state.telegramAccounts ?? []).some((a) =>
+          a.authMode === 'bot_token'
+            ? Boolean(a.botToken?.trim())
+            : Boolean(getBrowserProfileStatus(resolveTelegramProfileId(a)).telegramLoggedIn)
+        )
+    ),
+    telegramGroupsCount: state.telegramGroups?.length ?? 0,
     hasGeminiKey: Boolean(state.config.geminiApiKey),
     hasAnthropicKey: Boolean(state.config.anthropicApiKey),
     hasTiktokToken: Boolean(state.config.tiktokAccessToken),
@@ -570,9 +1077,18 @@ app.get('/api/readiness', (_req, res) => {
       .map((a) => {
         const pId = resolveTiktokProfileId(a, state.config);
         const st = getBrowserProfileStatus(pId);
+        if (
+          st.tiktokLoggedIn &&
+          st.tiktokHandle &&
+          ['@racun.tech.harian', '@spill.hemat.id', '@tiktok.belum.login'].includes(a.handle)
+        ) {
+          a.handle = st.tiktokHandle;
+          officeStore.scheduleSave();
+        }
         return {
           id: a.id,
           handle: a.handle,
+          detectedHandle: st.tiktokHandle ?? null,
           profileDir: pId,
           hasSession: st.tiktokLoggedIn,
           tiktokLoggedIn: st.tiktokLoggedIn,
@@ -581,13 +1097,34 @@ app.get('/api/readiness', (_req, res) => {
           hasToken: Boolean(a.tiktokAccessToken),
         };
       }),
+    telegramProfiles: (state.telegramAccounts ?? []).map((a) => {
+      const pId = resolveTelegramProfileId(a);
+      const st = getBrowserProfileStatus(pId);
+      if (st.telegramLoggedIn && st.telegramName && !a.botUsername) {
+        a.botUsername = st.telegramName;
+        officeStore.scheduleSave();
+      }
+      const hasReady = a.authMode === 'bot_token' ? Boolean(a.botToken?.trim()) : Boolean(st.telegramLoggedIn);
+      return {
+        id: a.id,
+        label: a.label,
+        detectedName: st.telegramName ?? null,
+        authMode: a.authMode,
+        profileDir: pId,
+        hasSession: hasReady,
+        telegramLoggedIn: Boolean(st.telegramLoggedIn),
+        isOpen: st.isOpen,
+        isLocked: st.isLocked,
+        hasBotToken: Boolean(a.botToken?.trim()),
+      };
+    }),
   });
 });
 
 app.post('/api/browser/login', async (req, res) => {
   try {
     const { kind = 'both', accountId = 'flow-01' } = req.body as {
-      kind?: 'both' | 'flow' | 'tiktok';
+      kind?: 'both' | 'flow' | 'tiktok' | 'telegram';
       accountId?: string;
     };
     const state = officeStore.getState();
@@ -598,12 +1135,16 @@ app.post('/api/browser/login', async (req, res) => {
     } else if (kind === 'tiktok') {
       const acc = state.uploadAccounts.find((a) => a.id === accountId);
       profileId = acc ? resolveTiktokProfileId(acc, state.config) : accountId;
+    } else if (kind === 'telegram') {
+      const acc = (state.telegramAccounts ?? []).find((a) => a.id === accountId);
+      profileId = acc ? resolveTelegramProfileId(acc) : accountId;
     }
 
     const launched = await openInteractiveLoginWindow({
       kind,
       profileId,
-      onStatusChange: () => {
+      onStatusChange: (st) => {
+        syncProfileIdentityToStore(profileId, st);
         officeOrchestrator.broadcastState();
       },
     });
@@ -621,7 +1162,7 @@ app.post('/api/browser/logout', async (req, res) => {
       profileId: explicitProfileId,
       reopenLogin = true,
     } = req.body as {
-      kind?: 'flow' | 'tiktok' | 'both';
+      kind?: 'flow' | 'tiktok' | 'telegram' | 'both';
       accountId?: string;
       profileId?: string;
       reopenLogin?: boolean;
@@ -635,15 +1176,42 @@ app.post('/api/browser/logout', async (req, res) => {
       } else if (kind === 'tiktok') {
         const acc = state.uploadAccounts.find((a) => a.id === accountId);
         profileId = acc ? resolveTiktokProfileId(acc, state.config) : accountId;
+      } else if (kind === 'telegram') {
+        const acc = (state.telegramAccounts ?? []).find((a) => a.id === accountId);
+        profileId = acc ? resolveTelegramProfileId(acc) : accountId;
       }
     }
 
     const status = await logoutBrowserProfile({ kind, profileId });
+    if (kind === 'tiktok' || kind === 'both') {
+      for (const acc of state.uploadAccounts) {
+        if (acc.platform === 'tiktok' && resolveTiktokProfileId(acc, state.config) === profileId) {
+          acc.handle = '@tiktok.belum.login';
+        }
+      }
+      officeStore.persistNow();
+    }
+    if (kind === 'telegram') {
+      for (const acc of state.telegramAccounts ?? []) {
+        if (resolveTelegramProfileId(acc) === profileId) {
+          acc.botUsername = undefined;
+          acc.status = acc.authMode === 'bot_token' && acc.botToken ? 'ready' : 'needs_login';
+        }
+      }
+      officeStore.persistNow();
+    }
     if (kind === 'flow' || kind === 'both') {
       for (const acc of state.flowAccounts) {
         if (resolveFlowProfileId(acc, state.config) === profileId) {
+          acc.status = 'active';
+          acc.usedToday = 0;
+          acc.email = '';
+          acc.realCreditsRemaining = null;
+          acc.creditResetLabel = null;
+          acc.creditCheckedAt = null;
+          acc.planTier = null;
           acc.cookieHealth = 'needs_refresh';
-          acc.lastError = 'Sesi di-logout manual oleh pengguna';
+          acc.lastError = 'Sesi di-logout untuk ganti akun Google Flow';
         }
       }
       officeStore.persistNow();
@@ -654,7 +1222,8 @@ app.post('/api/browser/logout', async (req, res) => {
       launched = await openInteractiveLoginWindow({
         kind,
         profileId,
-        onStatusChange: () => {
+        onStatusChange: (st) => {
+          syncProfileIdentityToStore(profileId, st);
           officeOrchestrator.broadcastState();
         },
       });
@@ -673,9 +1242,31 @@ app.post('/api/browser/verify', async (req, res) => {
       typeof req.body?.profileId === 'string' && req.body.profileId.trim()
         ? req.body.profileId.trim()
         : 'flow-01';
-    const status = await verifyProfileSession(profileId);
+    if (req.body?.closeIfOpen) {
+      await closeProfileBrowser(profileId);
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    const status = await verifyProfileSession(profileId, {
+      refreshIdentity: Boolean(req.body?.refreshIdentity),
+    });
+    syncProfileIdentityToStore(profileId, status);
+    const state = officeStore.getState();
+    let creditSnapshot: unknown = null;
+    if (status.flowLoggedIn && req.body?.checkCredits !== false) {
+      const targetAcc =
+        state.flowAccounts.find((a) => resolveFlowProfileId(a, state.config) === profileId) ??
+        state.flowAccounts[0];
+      if (targetAcc) {
+        try {
+          const out = await officeOrchestrator.checkFlowAccountCreditsNow(targetAcc.id);
+          creditSnapshot = out.snapshot;
+        } catch {
+          // Non-fatal if credit check fails temporarily
+        }
+      }
+    }
     officeOrchestrator.broadcastState();
-    res.json({ ok: true, profileId, status });
+    res.json({ ok: true, profileId, status, creditSnapshot, state: officeStore.getPublicState() });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memeriksa status login Chrome' });
   }

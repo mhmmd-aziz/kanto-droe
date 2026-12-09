@@ -58,6 +58,16 @@ export interface ReadinessResponse {
     isLocked: boolean;
     hasToken: boolean;
   }>;
+  telegramProfiles?: Array<{
+    id: string;
+    label: string;
+    authMode: 'telegram_web' | 'bot_token';
+    hasSession: boolean;
+    telegramLoggedIn: boolean;
+    isOpen: boolean;
+    isLocked: boolean;
+    hasBotToken: boolean;
+  }>;
 }
 
 export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
@@ -79,6 +89,9 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
   const [newLimit, setNewLimit] = useState(100);
   const [newApiKey, setNewApiKey] = useState('');
   const [newTiktokHandle, setNewTiktokHandle] = useState('');
+  const [newTgLabel, setNewTgLabel] = useState('');
+  const [newTgMode, setNewTgMode] = useState<'telegram_web' | 'bot_token'>('telegram_web');
+  const [newTgToken, setNewTgToken] = useState('');
 
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -186,7 +199,7 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
   };
 
   const handleOpenBrowserLogin = async (
-    kind: 'both' | 'flow' | 'tiktok',
+    kind: 'both' | 'flow' | 'tiktok' | 'telegram',
     accountId: string,
     label: string
   ) => {
@@ -228,6 +241,30 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
     }
   };
 
+  const handleCheckFlowCredits = async (accountId: string, label: string) => {
+    setErrorNotice(null);
+    setConnectingId(`credit-${accountId}`);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        snapshot: { credits: number | null; email?: string | null; resetLabel?: string | null };
+      }>(`/api/flow-accounts/${accountId}/check-credits`, { method: 'POST', body: '{}' });
+      const cr = res.snapshot?.credits;
+      setStatusNotice(
+        typeof cr === 'number'
+          ? `${label} (${res.snapshot?.email || ''}): tersisa ${cr} kredit Google Flow${
+              res.snapshot?.resetLabel ? ` · ${res.snapshot.resetLabel}` : ''
+            }.`
+          : `${label} terhubung.`
+      );
+      loadReadiness();
+    } catch (err) {
+      setErrorNotice(err instanceof Error ? err.message : `Gagal mengecek kredit ${label}`);
+    } finally {
+      setConnectingId(null);
+    }
+  };
+
   const handleCloseBrowser = async (profileId = 'flow-01') => {
     setErrorNotice(null);
     setConnectingId('close-browser');
@@ -246,7 +283,7 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
   };
 
   const handleLogoutBrowser = async (
-    kind: 'flow' | 'tiktok' | 'both',
+    kind: 'flow' | 'tiktok' | 'telegram' | 'both',
     accountId: string,
     label: string
   ) => {
@@ -268,6 +305,10 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
       } else if (kind === 'tiktok') {
         setStatusNotice(
           `Akun TikTok lama pada ${label} sudah keluar, dan ${browserLabel} langsung terbuka ke halaman Login TikTok.`
+        );
+      } else if (kind === 'telegram') {
+        setStatusNotice(
+          `Sesi Telegram pada ${label} sudah keluar, dan ${browserLabel} terbuka ke Telegram Web untuk scan QR baru.`
         );
       } else {
         setStatusNotice(`Seluruh sesi sudah keluar, dan ${browserLabel} langsung dibuka untuk login ulang.`);
@@ -319,6 +360,64 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
       loadReadiness();
     } catch (err) {
       setErrorNotice(err instanceof Error ? err.message : 'Gagal menambah akun TikTok.');
+    }
+  };
+
+  const handleAddTelegramAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTgLabel.trim()) return;
+    setErrorNotice(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; account: { label: string } }>('/api/telegram-accounts', {
+        method: 'POST',
+        body: JSON.stringify({
+          label: newTgLabel.trim(),
+          authMode: newTgMode,
+          botToken: newTgMode === 'bot_token' ? newTgToken.trim() || undefined : undefined,
+        }),
+      });
+      setNewTgLabel('');
+      setNewTgToken('');
+      setStatusNotice(`Akun Telegram "${res.account.label}" ditambahkan.`);
+      loadReadiness();
+    } catch (err) {
+      setErrorNotice(err instanceof Error ? err.message : 'Gagal menambah akun Telegram.');
+    }
+  };
+
+  const handleDeleteTelegramAccount = async (id: string, label: string) => {
+    setErrorNotice(null);
+    try {
+      await apiRequest(`/api/telegram-accounts/${id}`, { method: 'DELETE' });
+      setStatusNotice(`Akun Telegram "${label}" dihapus.`);
+      loadReadiness();
+    } catch (err) {
+      setErrorNotice(err instanceof Error ? err.message : 'Gagal menghapus akun Telegram.');
+    }
+  };
+
+  const handleCheckTiktokUsername = async (accountId: string) => {
+    setErrorNotice(null);
+    setConnectingId(`check-tiktok-${accountId}`);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        account: { handle: string };
+        status: { tiktokLoggedIn: boolean; tiktokHandle?: string | null };
+      }>(`/api/upload-accounts/${accountId}/check-profile`, {
+        method: 'POST',
+        body: JSON.stringify({ closeIfOpen: true }),
+      });
+      loadReadiness();
+      setStatusNotice(
+        res.status?.tiktokHandle
+          ? `Username TikTok terdeteksi: ${res.status.tiktokHandle}`
+          : `Status TikTok diperbarui (${res.account.handle}).`
+      );
+    } catch (err) {
+      setErrorNotice(err instanceof Error ? err.message : 'Gagal membaca username TikTok.');
+    } finally {
+      setConnectingId(null);
     }
   };
 
@@ -761,13 +860,42 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
                       <span className="font-mono text-[11px] text-[#57544e] dark:text-[#a39e94]">
                         {acc.usedToday}/{acc.dailyLimit}
                       </span>
+                      {typeof acc.realCreditsRemaining === 'number' && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-mono font-semibold ${
+                            acc.realCreditsRemaining < 20
+                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                              : acc.realCreditsRemaining < 30
+                              ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                              : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {acc.realCreditsRemaining} kredit asli
+                        </span>
+                      )}
+                      {acc.status === 'insufficient_credits' && (
+                        <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                          Kredit Habis · Ganti Akun
+                        </span>
+                      )}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-[#57544e] dark:text-[#a39e94] truncate">
+                    <div className="mt-0.5 text-[11px] text-[#57544e] dark:text-[#a39e94] break-words">
                       {acc.email} · profil: <span className="font-mono">{prof?.id === 'flow-01' ? 'flow-01' : acc.profileDir || acc.id}</span>
+                      {acc.creditResetLabel ? ` · ${acc.creditResetLabel}` : ''}
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1">
+                    {prof?.hasSession && (
+                      <button
+                        type="button"
+                        disabled={connectingId === `credit-${acc.id}`}
+                        onClick={() => void handleCheckFlowCredits(acc.id, acc.label)}
+                        className="inline-flex min-h-[30px] items-center gap-1 rounded border border-[#e2ddd3] bg-white px-2 py-1 text-[11px] font-medium text-[#57544e] hover:border-[#d94e28] hover:text-[#d94e28] dark:border-[#2d2a26] dark:bg-[#191816] dark:text-[#a39e94]"
+                      >
+                        {connectingId === `credit-${acc.id}` ? 'Cek...' : 'Cek Kredit'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleOpenBrowserLogin('flow', acc.id, acc.label)}
@@ -922,10 +1050,10 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
             <Cpu className="h-4 w-4 text-[#d94e28]" aria-hidden="true" />
             <div>
               <h2 className="text-sm font-semibold text-[#141413] dark:text-[#f4f2ed]">
-                3. MCP TikTok (Upload ke TikTok Dulu)
+                3. Tujuan Pengiriman: Telegram (Utama) / MCP TikTok
               </h2>
               <p className="text-xs text-[#57544e] dark:text-[#a39e94]">
-                {tiktokMcp?.tools.length || 0} tool MCP aktif · Mode upload saat ini: {state.config.tiktokUploadEngine}
+                Mode utama: {state.config.deliveryMode !== 'tiktok_auto' ? 'Kirim MP4 + Paket Caption & ID Keranjang ke Telegram' : `Legacy Upload TikTok (${state.config.tiktokUploadEngine})`}
               </p>
             </div>
           </div>
@@ -954,6 +1082,42 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
               {connectingId === 'affiliate-upload-mcp' ? 'Menyambung...' : 'Reconnect'}
             </button>
           </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => void patchConfig({ deliveryMode: 'telegram' })}
+            className={`rounded-md border p-3 text-left text-xs transition ${
+              state.config.deliveryMode !== 'tiktok_auto'
+                ? 'border-sky-600 bg-sky-500/10'
+                : 'border-[#e2ddd3] bg-[#f6f4ef] dark:border-[#2d2a26] dark:bg-[#111110]'
+            }`}
+          >
+            <div className="font-semibold text-[#141413] dark:text-[#f4f2ed]">
+              Mode Utama: Kirim Video Resolusi Maksimal ke Grup Telegram
+            </div>
+            <p className="mt-0.5 text-[#57544e] dark:text-[#a39e94]">
+              Tidak auto-upload ke TikTok. MP4 + Caption + ID Keranjang Kuning dikirim ke grup Telegram tiap akun TikTok.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void patchConfig({ deliveryMode: 'tiktok_auto' })}
+            className={`rounded-md border p-3 text-left text-xs transition ${
+              state.config.deliveryMode === 'tiktok_auto'
+                ? 'border-[#d94e28] bg-[#d94e28]/10'
+                : 'border-[#e2ddd3] bg-[#f6f4ef] dark:border-[#2d2a26] dark:bg-[#111110]'
+            }`}
+          >
+            <div className="font-semibold text-[#141413] dark:text-[#f4f2ed]">
+              Mode Legacy: Upload Langsung ke TikTok Studio / Open API
+            </div>
+            <p className="mt-0.5 text-[#57544e] dark:text-[#a39e94]">
+              Opsi lama: langsung upload MP4 ke Draft/Publish TikTok memakai metode di bawah.
+            </p>
+          </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1047,7 +1211,7 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
                 className="rounded-md border border-[#e2ddd3] bg-[#f6f4ef] p-3 space-y-2 dark:border-[#2d2a26] dark:bg-[#111110]"
               >
                 <div className="flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-semibold text-[#141413] dark:text-[#f4f2ed]">{acc.handle}</span>
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-mono ${
@@ -1057,6 +1221,16 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
                       }`}
                     >
                       {prof?.hasSession ? 'Chrome Siap' : 'Belum Login'}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-mono ${
+                        acc.telegramGroupLabel || acc.telegramChatId
+                          ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                          : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      {acc.telegramGroupLabel ||
+                        (acc.telegramChatId ? `TG ${acc.telegramChatId}` : 'Grup TG belum diset')}
                     </span>
                   </div>
                   <input
@@ -1082,6 +1256,20 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
                       <LogIn className="h-3 w-3" aria-hidden="true" />
                       Login Chrome TikTok
                     </button>
+                    {prof?.hasSession && (
+                      <button
+                        type="button"
+                        disabled={connectingId === `check-tiktok-${acc.id}`}
+                        onClick={() => void handleCheckTiktokUsername(acc.id)}
+                        className="inline-flex min-h-[30px] items-center gap-1 rounded border border-[#e2ddd3] bg-white px-2 py-1 text-[11px] font-medium text-[#141413] hover:border-[#d94e28] dark:border-[#2d2a26] dark:bg-[#191816] dark:text-[#f4f2ed]"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${connectingId === `check-tiktok-${acc.id}` ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        Cek Username
+                      </button>
+                    )}
                     {prof?.hasSession && (
                       <button
                         type="button"
@@ -1129,6 +1317,128 @@ export const ConnectionsTab: React.FC<ConnectionsTabProps> = ({ state }) => {
             <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Tambah Akun TikTok
           </button>
         </form>
+
+        {/* Pool Akun Telegram Multi-User */}
+        <div className="pt-2 border-t border-[#e2ddd3] dark:border-[#2d2a26] space-y-2.5">
+          <div className="text-xs font-semibold text-[#141413] dark:text-[#f4f2ed]">
+            Akun Telegram Multi-User (Chrome QR Web / Bot Token @BotFather)
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {(state.telegramAccounts ?? []).map((tg) => {
+              const tgProf = readiness?.telegramProfiles?.find((p) => p.id === tg.id);
+              const isBot = tg.authMode === 'bot_token';
+              const ready = isBot ? Boolean(tg.botToken || tgProf?.hasBotToken) : Boolean(tgProf?.telegramLoggedIn);
+              return (
+                <div
+                  key={tg.id}
+                  className="rounded-md border border-[#e2ddd3] bg-[#f6f4ef] p-3 space-y-2 dark:border-[#2d2a26] dark:bg-[#111110]"
+                >
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-semibold text-[#141413] dark:text-[#f4f2ed]">{tg.label}</span>
+                      <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-mono text-[#57544e] dark:bg-[#191816] dark:text-[#a39e94]">
+                        {isBot ? 'Bot Token' : 'Chrome QR'}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-mono ${
+                          ready
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                        }`}
+                      >
+                        {ready ? 'Siap' : isBot ? 'Isi Token' : 'Belum Scan QR'}
+                      </span>
+                    </div>
+                    <input
+                      aria-label={`Aktifkan ${tg.label}`}
+                      type="checkbox"
+                      checked={tg.enabled}
+                      onChange={(e) =>
+                        void apiRequest(`/api/telegram-accounts/${tg.id}`, {
+                          method: 'PATCH',
+                          body: JSON.stringify({ enabled: e.target.checked }),
+                        })
+                      }
+                      className="h-4 w-4 accent-[#d94e28]"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      {!isBot && (
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenBrowserLogin('telegram', tg.id, tg.label)}
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded bg-[#d94e28] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#bf401e]"
+                        >
+                          <LogIn className="h-3 w-3" aria-hidden="true" />
+                          Login Chrome Tele
+                        </button>
+                      )}
+                      {!isBot && tgProf?.telegramLoggedIn && (
+                        <button
+                          type="button"
+                          disabled={connectingId === `logout-telegram-${tg.id}`}
+                          onClick={() => void handleLogoutBrowser('telegram', tg.id, tg.label)}
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
+                        >
+                          <LogOut className="h-3 w-3" aria-hidden="true" />
+                          Logout
+                        </button>
+                      )}
+                      {(state.telegramAccounts ?? []).length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={`Hapus ${tg.label}`}
+                          onClick={() => void handleDeleteTelegramAccount(tg.id, tg.label)}
+                          className="inline-flex h-[30px] w-[30px] items-center justify-center rounded text-[#57544e] hover:text-rose-600 dark:text-[#a39e94]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                    <span className="font-mono text-[11px] text-[#57544e] dark:text-[#a39e94]">
+                      {tg.sentToday} terkirim
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <form onSubmit={(e) => void handleAddTelegramAccount(e)} className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              aria-label="Nama akun Telegram baru"
+              placeholder="Tambah akun Telegram (mis. Tele Budi)"
+              value={newTgLabel}
+              onChange={(e) => setNewTgLabel(e.target.value)}
+              className="min-h-[34px] flex-1 min-w-[160px] rounded border border-[#e2ddd3] bg-[#f6f4ef] px-2.5 text-xs dark:border-[#2d2a26] dark:bg-[#111110]"
+            />
+            <select
+              aria-label="Mode akun Telegram baru"
+              value={newTgMode}
+              onChange={(e) => setNewTgMode(e.target.value as 'telegram_web' | 'bot_token')}
+              className="min-h-[34px] rounded border border-[#e2ddd3] bg-[#f6f4ef] px-2 text-xs dark:border-[#2d2a26] dark:bg-[#111110]"
+            >
+              <option value="telegram_web">Chrome QR (Web)</option>
+              <option value="bot_token">Bot Token (@BotFather)</option>
+            </select>
+            {newTgMode === 'bot_token' && (
+              <input
+                type="password"
+                placeholder="Token Bot @BotFather"
+                value={newTgToken}
+                onChange={(e) => setNewTgToken(e.target.value)}
+                className="min-h-[34px] flex-1 min-w-[180px] rounded border border-[#e2ddd3] bg-[#f6f4ef] px-2.5 text-xs font-mono dark:border-[#2d2a26] dark:bg-[#111110]"
+              />
+            )}
+            <button
+              type="submit"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded border border-[#e2ddd3] bg-[#f6f4ef] px-3 text-xs font-semibold text-[#141413] hover:bg-[#efece5] dark:border-[#2d2a26] dark:bg-[#22201d] dark:text-[#f4f2ed]"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Tambah Akun Tele
+            </button>
+          </form>
+        </div>
 
         {/* Deferred Shopee Notice */}
         {shopeeAccounts.length > 0 && state.config.platformMode === 'tiktok_only' && (

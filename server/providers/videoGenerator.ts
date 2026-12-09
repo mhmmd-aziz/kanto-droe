@@ -4,6 +4,7 @@ import type { Locator, Page } from 'playwright-core';
 import type { GoogleFlowAccount, OfficeConfig, VideoJob } from '../../shared/types';
 import { detectAuthOrCaptchaGate, resolveFlowProfileId, withPersistentBrowser } from './browserSession';
 import { sanitizeAntiGridPrompt } from '../skillDesigner';
+import { parseMp4Dimensions } from './telegramSender';
 
 const VIDEOS_DIR = path.resolve(process.cwd(), 'data', 'videos');
 
@@ -26,6 +27,141 @@ export class VideoGenerationError extends Error {
 }
 
 export type VideoProgressCallback = (percent: number, label: string) => void;
+
+export interface FlowCreditSnapshot {
+  credits: number | null;
+  email?: string | null;
+  planTier?: string | null;
+  resetLabel?: string | null;
+  checkedAt: string;
+}
+
+export type FlowCreditCallback = (snapshot: FlowCreditSnapshot) => void;
+
+/**
+ * Open Google Flow's top-right "Detail akun / Account details" popover and read real
+ * credit balance, Google email, tier, and monthly reset schedule cleanly.
+ */
+export async function readGoogleFlowAccountInfoFromPage(page: Page): Promise<FlowCreditSnapshot> {
+  const checkedAt = new Date().toISOString();
+  const empty: FlowCreditSnapshot = { credits: null, email: null, planTier: null, resetLabel: null, checkedAt };
+
+  try {
+    const accountTrigger = page
+      .locator(
+        '[aria-label="Detail akun"], [aria-label="Account details"], [aria-label*="Detail akun" i], [aria-label*="Account detail" i]'
+      )
+      .first();
+
+    if (!(await accountTrigger.isVisible().catch(() => false))) {
+      return empty;
+    }
+
+    await accountTrigger.click({ force: true }).catch(() => {});
+
+    let popupText = '';
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await page.waitForTimeout(450);
+      popupText = await page
+        .evaluate(() => {
+          const overlays = Array.from(
+            document.querySelectorAll(
+              '.cdk-overlay-container, .cdk-overlay-pane, [role="dialog"], [role="menu"], [data-radix-popper-content-wrapper]'
+            )
+          );
+          const target = overlays.find((d) =>
+            /kredit\s*google\s*flow|flow\s*credits|direset\s+pada|resets?\s+on|ganti\s+akun|switch\s+account/i.test(
+              d.textContent || ''
+            )
+          );
+          const raw = (target as HTMLElement | undefined)?.innerText || document.body?.innerText || '';
+          return raw.replace(/\r/g, '');
+        })
+        .catch(() => '');
+
+      if (/(\d+)\s*(?:kredit\s*google\s*flow|(?:google\s*)?flow\s*credits|kredit|credits)/i.test(popupText)) {
+        break;
+      }
+    }
+
+    await page.keyboard.press('Escape').catch(() => {});
+    await page.waitForTimeout(250);
+
+    const normalizedSingle = popupText.replace(/\s+/g, ' ').trim();
+    const creditMatch =
+      normalizedSingle.match(/(\d[\d.,]*)\s*kredit\s*google\s*flow/i) ||
+      normalizedSingle.match(/(\d[\d.,]*)\s*(?:google\s*)?flow\s*credits/i) ||
+      normalizedSingle.match(/(\d[\d.,]*)\s*(?:kredit|credits)\b/i);
+    const creditsNum = creditMatch ? Number(creditMatch[1].replace(/[^\d]/g, '')) : null;
+
+    const emailMatch = normalizedSingle.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+    const resetMatch =
+      popupText.match(/(Direset\s+pada\s+[^\n]+)/i) ||
+      popupText.match(/(Resets?\s+on\s+[^\n]+)/i) ||
+      normalizedSingle.match(/(Direset\s+pada\s+\d+\s+\w+(?:\s+pukul\s+[\d.:]+)?)/i);
+    const tierMatch = normalizedSingle.match(/\b(PLUS|PRO|ULTRA|FREE)\b/);
+
+    return {
+      credits: typeof creditsNum === 'number' && Number.isFinite(creditsNum) ? creditsNum : null,
+      email: emailMatch?.[0] ?? null,
+      planTier: tierMatch?.[1] ?? null,
+      resetLabel: resetMatch?.[1]?.trim() ?? null,
+      checkedAt,
+    };
+  } catch {
+    await page.keyboard.press('Escape').catch(() => {});
+    return empty;
+  }
+}
+
+export async function checkGoogleFlowAccountCredits(
+  account: GoogleFlowAccount,
+  config: OfficeConfig
+): Promise<FlowCreditSnapshot> {
+  const profileId = resolveFlowProfileId(account, config);
+  return withPersistentBrowser(profileId, async (_context, page) => {
+    await page.goto('https://labs.google/fx/tools/flow', {
+      waitUntil: 'domcontentloaded',
+      timeout: 35_000,
+    });
+    await page.waitForTimeout(3000);
+
+    const gate = await detectAuthOrCaptchaGate(page);
+    if (gate.gated) {
+      throw new VideoGenerationError(
+        'needs_human_auth',
+        gate.detail || `Akun ${account.label} perlu login manual di Chrome Google Flow.`
+      );
+    }
+
+    await dismissCookieBanner(page);
+
+    // "Detail akun" popover lives inside a Flow workspace (/project/), so open existing project first if on home list
+    const hasTrigger = await page
+      .locator('[aria-label="Detail akun"], [aria-label="Account details"]')
+      .first()
+      .isVisible()
+      .catch(() => false);
+    if (!hasTrigger && !page.url().includes('/project/')) {
+      const existingProj = page
+        .locator('a[href*="/project/"], *:has(> button[aria-label="Edit judul project"])')
+        .first();
+      const newProjBtn = page
+        .locator('button, a')
+        .filter({ hasText: /project baru|new project|create with flow|buat baru/i })
+        .first();
+      if (await existingProj.isVisible().catch(() => false)) {
+        await existingProj.click({ force: true }).catch(() => {});
+      } else if (await newProjBtn.isVisible().catch(() => false)) {
+        await newProjBtn.click({ force: true }).catch(() => {});
+      }
+      await page.waitForURL(/\/project\//i, { timeout: 12_000 }).catch(() => {});
+      await page.waitForTimeout(2400);
+    }
+
+    return readGoogleFlowAccountInfoFromPage(page);
+  });
+}
 
 function readMp4DurationSec(buf: Buffer): number | null {
   try {
@@ -66,7 +202,7 @@ function ensureVideosDir(): string {
 
 export function buildFlowVisualPrompt(job: VideoJob): string {
   if (job.promptCanvas1?.trim()) {
-    return sanitizeAntiGridPrompt(job.promptCanvas1).slice(0, 2900);
+    return sanitizeAntiGridPrompt(job.promptCanvas1).slice(0, 3400);
   }
   const beats = job.storyboard
     .slice(0, 6)
@@ -74,9 +210,10 @@ export function buildFlowVisualPrompt(job: VideoJob): string {
     .join('. ');
 
   return sanitizeAntiGridPrompt(
-    `Full-screen vertical 9:16 live-action TikTok affiliate studio commercial for "${job.productName}" (${job.category})${job.dimensionsCm ? `, dimensions ${job.dimensionsCm}` : ''
-    }. Clean modern Indonesian room lighting, Indonesian female presenter holding and demonstrating the exact product naturally (five fingers visible naturally, no hand or text distortion). ${beats}. Upbeat high-contrast commercial color grade.`
-  ).slice(0, 2400);
+    `Full-screen vertical 9:16 live-action TikTok Shop affiliate commercial for "${job.productName}" (${job.category})${
+      job.dimensionsCm ? `, dimensions ${job.dimensionsCm}` : ''
+    }. Neutral daylight studio lighting (accurate true-to-life product color matching Yellow Basket), exact identity consistency for Reference Image 1 presenter model and exact 1:1 physical fidelity for Reference Image 2 product (five natural fingers, no hand or text distortion, no watermark). ${beats}.`
+  ).slice(0, 3200);
 }
 
 /**
@@ -301,8 +438,9 @@ export async function generateViaFlowBrowser(params: {
   config: OfficeConfig;
   isStopped: () => boolean;
   onProgress?: VideoProgressCallback;
+  onCreditSnapshot?: FlowCreditCallback;
 }): Promise<GeneratedVideoResult> {
-  const { job, account, config, isStopped, onProgress } = params;
+  const { job, account, config, isStopped, onProgress, onCreditSnapshot } = params;
   const profileId = resolveFlowProfileId(account, config);
   const videosDir = ensureVideosDir();
   const prompt = buildFlowVisualPrompt(job);
@@ -375,6 +513,21 @@ export async function generateViaFlowBrowser(params: {
       throw new VideoGenerationError(
         'needs_human_auth',
         postNavGate.detail || `Akun ${account.label} diminta login Google saat membuka project Flow.`
+      );
+    }
+
+    // Read real remaining Google Flow credit balance & account email before generating
+    const creditInfo = await readGoogleFlowAccountInfoFromPage(page);
+    if (onCreditSnapshot && (creditInfo.credits !== null || creditInfo.email)) {
+      onCreditSnapshot(creditInfo);
+    }
+    if (creditInfo.credits !== null && creditInfo.credits <= 0) {
+      throw new VideoGenerationError(
+        'insufficient_credits',
+        `Kredit Google Flow habis (0 kredit tersisa pada ${creditInfo.email || account.label}${
+          creditInfo.resetLabel ? ` · ${creditInfo.resetLabel}` : ''
+        }). Klik "Logout & Login Ulang" untuk ganti akun.`,
+        true
       );
     }
 
@@ -470,12 +623,13 @@ export async function generateViaFlowBrowser(params: {
       if (filesToAttach.length > 0) {
         await ensurePopoverOpen();
         const bahanRadio = page
-          .locator('button[role="radio"], button')
+          .locator('button[role="radio"], [role="tab"]')
           .filter({ hasText: /Bahan|Ingredients/i })
-          .first();
-        if (await bahanRadio.isVisible().catch(() => false)) {
-          await bahanRadio.click().catch(() => { });
-          await page.waitForTimeout(400);
+          .first()
+          .or(page.locator('[role="dialog"] button').filter({ hasText: /Bahan|Ingredients/i }).first());
+        if (await bahanRadio.first().isVisible().catch(() => false)) {
+          await bahanRadio.first().click().catch(() => {});
+          await page.waitForTimeout(450);
         }
       }
 
@@ -487,10 +641,18 @@ export async function generateViaFlowBrowser(params: {
       }
 
       await ensurePopoverOpen();
-      const res720 = page.locator('button[role="radio"], button').filter({ hasText: /720p/i }).first();
-      if (await res720.isVisible().catch(() => false)) {
-        await res720.click().catch(() => { });
-        await page.waitForTimeout(350);
+      let selectedResLabel = '720p';
+      for (const resPattern of [/4k|2160p/i, /2k|1440p/i, /1080p/i, /720p/i]) {
+        const resRadio = page.locator('button[role="radio"]').filter({ hasText: resPattern }).first();
+        if (await resRadio.isVisible().catch(() => false)) {
+          await resRadio.click().catch(() => {});
+          selectedResLabel = ((await resRadio.textContent().catch(() => '')) || selectedResLabel).trim();
+          await page.waitForTimeout(350);
+          break;
+        }
+      }
+      if (selectedResLabel !== '720p') {
+        emitSub(18, `Resolusi Flow diatur ke tertinggi (${selectedResLabel})...`);
       }
 
       // Select x1 so we don't spend double credits per video run
@@ -539,20 +701,74 @@ export async function generateViaFlowBrowser(params: {
       await page.waitForTimeout(500);
     }
 
-    // 5. Upload Foto Model (Cewek) + Foto Produk via "+" -> "Upload media", wait 100%, and click "Tambahkan ke perintah"
+    // 5. Upload Foto Model (Cewek) + Foto Produk via "+" -> "Upload media", match new thumbnail cleanly, and verify attachments
+    const countComposerAttachments = async (): Promise<number> => {
+      return page
+        .evaluate(() => {
+          const textbox = document.querySelector(
+            '[role="textbox"][aria-label*="buat" i], [role="textbox"][aria-label*="create" i], [role="textbox"][aria-label*="tujuan" i], div[role="textbox"], textarea'
+          );
+          if (!textbox) return 0;
+          let box: HTMLElement | null = textbox.parentElement;
+          for (let d = 0; d < 6 && box; d++) {
+            const hasSubmit = Boolean(
+              box.querySelector('button[type="submit"], button[aria-label*="buat" i], button[aria-label*="Start" i]')
+            );
+            const hasAddBtn = Boolean(
+              box.querySelector('button[aria-label*="Tambahkan" i], button[aria-label*="Add" i]')
+            );
+            if (hasSubmit && hasAddBtn) break;
+            box = box.parentElement;
+          }
+          const scope = box || textbox.parentElement;
+          if (!scope) return 0;
+          const imgs = Array.from(scope.querySelectorAll('img')).filter((im) => {
+            const el = im as HTMLImageElement;
+            const r = el.getBoundingClientRect();
+            return (
+              el.complete &&
+              r.width >= 18 &&
+              r.height >= 18 &&
+              !el.closest('[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], header, nav')
+            );
+          });
+          const removeChipBtns = Array.from(
+            scope.querySelectorAll(
+              'button[aria-label="Bahan"], button[aria-label="Ingredient"], button[aria-label*="Hapus bahan" i], button[aria-label*="Remove ingredient" i]'
+            )
+          ).filter(
+            (b) =>
+              !b.closest('[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]') &&
+              (b as HTMLElement).getBoundingClientRect().width > 0
+          );
+          const ingredientImgs = imgs.filter((im) => {
+            const alt = ((im as HTMLImageElement).alt || '').toLowerCase();
+            return alt.includes('bahan') || alt.includes('ingredient');
+          });
+          const inlineChips = Array.from(
+            textbox.querySelectorAll('[contenteditable="false"], [data-lexical-decorator], span[data-mention], img')
+          ).filter((n) => (n as HTMLElement).getBoundingClientRect().width >= 16);
+          return Math.max(ingredientImgs.length, removeChipBtns.length, inlineChips.length);
+        })
+        .catch(() => 0);
+    };
+
     if (filesToAttach.length > 0) {
-      emitSub(26, 'Mengunggah Foto Model & Produk ke Google Flow...');
+      emitSub(26, `Mengunggah Foto Model & Produk ke Google Flow (${filesToAttach.length} referensi)...`);
       const addIngredientBtn = page
         .locator(
           'button[aria-label*="Tambahkan bahan" i], button[aria-label*="Add ingredient" i], button[aria-label*="Add media" i]'
         )
         .first();
 
-      for (const filePath of filesToAttach) {
+      for (let idx = 0; idx < filesToAttach.length; idx++) {
+        const filePath = filesToAttach[idx];
+        const roleLabel = idx === 0 && modelPhoto && filePath === modelPhoto ? 'Foto Model' : 'Foto Produk';
         if (!(await addIngredientBtn.isVisible().catch(() => false))) break;
         const baseName = path.basename(filePath);
+        const preAttachCount = await countComposerAttachments();
 
-        // Open asset picker popover if not open
+        // Open asset picker popover if closed (Flow closes popover automatically after each attached ingredient)
         const uploadMediaBtn = page
           .locator('button, [role="button"], [role="menuitem"]')
           .filter({ hasText: /Upload media|Unggah media|^upload$/i })
@@ -564,48 +780,79 @@ export async function generateViaFlowBrowser(params: {
 
         if (await uploadMediaBtn.isVisible().catch(() => false)) {
           const fcPromise = page.waitForEvent('filechooser', { timeout: 6000 }).catch(() => null);
-          await uploadMediaBtn.click().catch(() => { });
+          await uploadMediaBtn.click().catch(() => {});
           const fc = await fcPromise;
           if (fc) {
             await fc.setFiles(filePath);
-            // Wait up to 18s for upload progress to reach 100% and appear in picker/media
-            const upDeadline = Date.now() + 18_000;
+            // Wait up to ~28s until [role="option"] switches from "Mengupload..." / "Uploading..." to finished media option
+            const upDeadline = Date.now() + 28_000;
             while (Date.now() < upDeadline) {
-              const hasUploadedChip = await page
-                .locator(`img[alt*="${baseName}"], button:has-text("${baseName}")`)
-                .first()
-                .isVisible()
-                .catch(() => false);
-              const stillUploadingPct = await page
-                .evaluate(() => /\b\d{1,2}%/.test(document.body.innerText.slice(0, 1200)))
-                .catch(() => false);
-              if (hasUploadedChip && !stillUploadingPct) break;
-              await page.waitForTimeout(800);
+              if ((await countComposerAttachments()) > preAttachCount) break;
+              const optStatus = await page
+                .evaluate((targetName) => {
+                  const opts = Array.from(document.querySelectorAll('[role="option"]'));
+                  const hit = opts.find((o) => (o.textContent || '').includes(targetName));
+                  if (!hit) return 'missing';
+                  const txt = (hit.textContent || '').replace(/\s+/g, ' ').trim();
+                  return /^(mengupload|uploading)/i.test(txt) ? 'uploading' : 'ready';
+                }, baseName)
+                .catch(() => 'missing');
+              if (optStatus === 'ready') break;
+              await page.waitForTimeout(700);
             }
           }
         }
 
-        // Select the uploaded image item in the picker if not already selected, then click "Tambahkan ke perintah"
-        const uploadedRow = page
-          .locator(`button:has-text("${baseName}"), [role="option"]:has-text("${baseName}"), img[alt*="${baseName}"]`)
-          .first();
-        if (await uploadedRow.isVisible().catch(() => false)) {
-          await uploadedRow.click().catch(() => { });
+        // Click ONLY the matching [role="option"] row (never raw <img> thumbnails which trigger Nano Banana editor)
+        if ((await countComposerAttachments()) <= preAttachCount) {
+          const optRow = page.locator('[role="option"]').filter({ hasText: baseName }).first();
+          if (await optRow.isVisible().catch(() => false)) {
+            await optRow.click().catch(() => {});
+            await page.waitForTimeout(600);
+          }
+
+          if ((await countComposerAttachments()) <= preAttachCount) {
+            const addToPromptBtn = page
+              .locator('button')
+              .filter({ hasText: /Tambahkan ke perintah|Add to prompt/i })
+              .first();
+            if (
+              (await addToPromptBtn.isVisible().catch(() => false)) &&
+              !(await addToPromptBtn.isDisabled().catch(() => false))
+            ) {
+              await addToPromptBtn.click().catch(() => {});
+              for (let w = 0; w < 8; w++) {
+                await page.waitForTimeout(450);
+                if ((await countComposerAttachments()) > preAttachCount) break;
+              }
+            }
+          }
+        }
+
+        // Guard against accidental navigation into Google Flow image lightbox ("Apa yang ingin Anda ubah?" / "Selesai")
+        const doneEditorBtn = page.locator('button').filter({ hasText: /^Selesai$|^Done$/i }).first();
+        if (await doneEditorBtn.isVisible().catch(() => false)) {
+          await doneEditorBtn.click().catch(() => {});
           await page.waitForTimeout(500);
         }
 
-        const addToPromptBtn = page
-          .locator('button')
-          .filter({ hasText: /Tambahkan ke perintah|Add to prompt/i })
-          .first();
-        if (await addToPromptBtn.isVisible().catch(() => false)) {
-          await addToPromptBtn.click().catch(() => { });
-          await page.waitForTimeout(700);
-        }
+        emitSub(26 + (idx + 1) * 4, `${roleLabel} siap di kotak perintah Flow...`);
       }
 
-      await page.keyboard.press('Escape').catch(() => { });
+      await page.keyboard.press('Escape').catch(() => {});
       await page.waitForTimeout(500);
+
+      const finalAttachedCount = await countComposerAttachments();
+      if (finalAttachedCount < filesToAttach.length) {
+        const missShot = path.join(videosDir, `${job.id}-flow-attach-missing.png`);
+        await page.screenshot({ path: missShot }).catch(() => {});
+        throw new VideoGenerationError(
+          'generation_failed',
+          `Google Flow baru melampirkan ${finalAttachedCount}/${filesToAttach.length} foto referensi (Model + Produk wajib terpasang agar produk tidak melenceng di TikTok). Screenshot: ${path.basename(
+            missShot
+          )}.`
+        );
+      }
     }
 
     // Dismiss Google Flow cookie banner ("glue-cookie-notification-bar") if obstructing the composer
@@ -636,10 +883,29 @@ export async function generateViaFlowBrowser(params: {
 
     await composer.scrollIntoViewIfNeeded().catch(() => {});
     await composer.click({ force: true });
-    await page.keyboard.press('Control+A').catch(() => { });
-    await composer.fill(prompt).catch(async () => {
+    // Preserve inline @Image / chip elements inside rich-text composer so Ingredients stay bound
+    const composerState = await composer
+      .evaluate((el) => {
+        const hasChips = Boolean(
+          el.querySelector('img, [contenteditable="false"], [data-lexical-decorator], span[data-mention]')
+        );
+        const text = ((el as HTMLElement).innerText || (el as HTMLTextAreaElement).value || '').trim();
+        return { hasChips, hasText: text.length > 0 };
+      })
+      .catch(() => ({ hasChips: false, hasText: false }));
+
+    if (composerState.hasChips) {
+      await page.keyboard.press('Control+End').catch(() => {});
+      await page.keyboard.type(' ').catch(() => {});
       await page.keyboard.insertText(prompt);
-    });
+    } else {
+      if (composerState.hasText) {
+        await page.keyboard.press('Control+A').catch(() => {});
+      }
+      await composer.fill(prompt).catch(async () => {
+        await page.keyboard.insertText(prompt);
+      });
+    }
     await page.waitForTimeout(700);
 
     // 7. Submit prompt ("Mulai pembuatan" / arrow_forward / Generate)
@@ -684,6 +950,28 @@ export async function generateViaFlowBrowser(params: {
     const renderStart = Date.now();
     const deadline = renderStart + 300_000;
     let cardDownloadAttempts = 0;
+    let firstPreviewSeenAt: number | null = null;
+    let retriedSubmit = false;
+
+    const finalizeFlowMp4 = async (buf: Buffer, includeDimsLabel: boolean): Promise<GeneratedVideoResult> => {
+      fs.writeFileSync(targetMp4Path, buf);
+      const postCredit = await readGoogleFlowAccountInfoFromPage(page).catch(() => null);
+      if (postCredit && onCreditSnapshot && (postCredit.credits !== null || postCredit.email)) {
+        onCreditSnapshot(postCredit);
+      }
+      const measuredSec = readMp4DurationSec(buf) ?? targetDurationSec;
+      const dims = parseMp4Dimensions(buf);
+      emitSub(100, `Video MP4 ${dims.width}x${dims.height} (${measuredSec}s) selesai diunduh`);
+      return {
+        filePath: targetMp4Path,
+        publicUrl: `/api/videos/${job.id}.mp4`,
+        durationSec: measuredSec,
+        providerLabel: includeDimsLabel
+          ? `Google Flow Browser (${account.label} · ${dims.width}x${dims.height})`
+          : `Google Flow Browser (${account.label})`,
+        promptUsed: prompt,
+      };
+    };
     while (Date.now() < deadline) {
       if (isStopped()) {
         throw new VideoGenerationError('generation_failed', 'Proses dihentikan oleh pengguna.');
@@ -705,9 +993,11 @@ export async function generateViaFlowBrowser(params: {
           ? Math.round(40 + domPct * 0.54)
           : Math.min(92, Math.round(40 + (1 - Math.exp(-elapsedMs / 55_000)) * 52));
       const elapsedSec = Math.round(elapsedMs / 1000);
+      const creditHint =
+        creditInfo.credits !== null ? ` · Sisa ${creditInfo.credits} kredit` : '';
       emitSub(
         renderSub,
-        `Google Flow merender video ${targetDurationSec}s (${domPct !== null ? `Flow ${domPct}%` : `${elapsedSec}d`})...`
+        `Google Flow merender video ${targetDurationSec}s (${domPct !== null ? `Flow ${domPct}%` : `${elapsedSec}d`}${creditHint})...`
       );
 
       const midGate = await detectAuthOrCaptchaGate(page);
@@ -720,7 +1010,7 @@ export async function generateViaFlowBrowser(params: {
 
       // Check real 0-credit / quota exhausted errors in English & Indonesian ("Poin tidak cukup" modal)
       const bodyText = await page
-        .evaluate(() => document.body.innerText.slice(0, 3000).toLowerCase())
+        .evaluate(() => document.body.innerText.slice(0, 3500).toLowerCase())
         .catch(() => '');
       const hasSoftLowCreditBanner = bodyText.includes('hampir habis') || bodyText.includes('running low');
       if (
@@ -737,9 +1027,55 @@ export async function generateViaFlowBrowser(params: {
       ) {
         throw new VideoGenerationError(
           'insufficient_credits',
-          `Poin/Kredit Google Flow habis pada ${account.label}. Auto-rotasi ke akun berikutnya...`,
+          `Kredit Google Flow tidak cukup pada ${creditInfo.email || account.label} (sisa ${
+            creditInfo.credits ?? 0
+          } kredit). Ganti akun Gmail Flow untuk lanjut.`,
           true
         );
+      }
+
+      // Fast-fail if submit did not trigger rendering (e.g., remaining 18 credits < 30 cost for 10s video)
+      if (elapsedMs >= 11_000 && !capture.buffer && domPct === null) {
+        const composerStillHasPrompt = await composer
+          .evaluate((el) => ((el as HTMLElement).innerText || (el as HTMLTextAreaElement).value || '').trim().length > 100)
+          .catch(() => false);
+        const submitDisabled = await generateBtn
+          .evaluate((b) => Boolean((b as HTMLButtonElement).disabled || b.getAttribute('aria-disabled') === 'true'))
+          .catch(() => false);
+
+        if (composerStillHasPrompt && !retriedSubmit && !submitDisabled) {
+          retriedSubmit = true;
+          await safeFlowClick(page, generateBtn).catch(async () => {
+            await composer.focus().catch(() => {});
+            await page.keyboard.press('Enter');
+          });
+        } else if (elapsedMs >= 22_000 && composerStillHasPrompt) {
+          const freshCredit = await readGoogleFlowAccountInfoFromPage(page);
+          if (onCreditSnapshot && (freshCredit.credits !== null || freshCredit.email)) {
+            onCreditSnapshot(freshCredit);
+          }
+          const latestCredits = freshCredit.credits ?? creditInfo.credits;
+          const isLowFor10s = latestCredits !== null && latestCredits < 30;
+          if (hasSoftLowCreditBanner || isLowFor10s || submitDisabled) {
+            throw new VideoGenerationError(
+              'insufficient_credits',
+              `Kredit Google Flow tidak cukup untuk membuat video ${targetDurationSec} dtk (sisa ${
+                latestCredits ?? 'minim'
+              } kredit di ${freshCredit.email || creditInfo.email || account.label}${
+                freshCredit.resetLabel ? ` · ${freshCredit.resetLabel}` : ''
+              }). Silakan Logout & Login akun Gmail Flow lain.`,
+              true
+            );
+          }
+          const rejectShot = path.join(videosDir, `${job.id}-flow-submit-blocked.png`);
+          await page.screenshot({ path: rejectShot }).catch(() => {});
+          throw new VideoGenerationError(
+            'generation_failed',
+            `Tombol Generate Google Flow tidak memulai render setelah 22 detik (cek kredit / batasan akun di ${
+              freshCredit.email || account.label
+            }; screenshot: ${path.basename(rejectShot)}).`
+          );
+        }
       }
       if (bodyText.includes('rate limit') || bodyText.includes('too many requests')) {
         throw new VideoGenerationError(
@@ -749,76 +1085,8 @@ export async function generateViaFlowBrowser(params: {
         );
       }
 
-      if (capture.buffer && capture.buffer.length > 50_000) {
-        fs.writeFileSync(targetMp4Path, capture.buffer);
-        const measuredSec = readMp4DurationSec(capture.buffer) ?? targetDurationSec;
-        emitSub(100, `Video MP4 ${measuredSec}s selesai diunduh dari Google Flow`);
-        return {
-          filePath: targetMp4Path,
-          publicUrl: `/api/videos/${job.id}.mp4`,
-          durationSec: measuredSec,
-          providerLabel: `Google Flow Browser (${account.label})`,
-          promptUsed: prompt,
-        };
-      }
-
-      // Check for newly rendered <video> element in the workspace
-      const newVideoSrc = await page
-        .evaluate((known) => {
-          const videos = Array.from(document.querySelectorAll('video, video source'));
-          for (const el of videos) {
-            const src = (el as HTMLVideoElement).currentSrc || el.getAttribute('src') || '';
-            if (src && !known.includes(src) && !src.includes('onboarding')) {
-              return src;
-            }
-          }
-          return null;
-        }, Array.from(initialSrcs))
-        .catch(() => null);
-
-      if (newVideoSrc) {
-        if (/^https?:\/\//i.test(newVideoSrc)) {
-          const dl = await context.request.get(newVideoSrc).catch(() => null);
-          if (dl && dl.ok()) {
-            const buf = await dl.body();
-            if (buf.length > 50_000) {
-              fs.writeFileSync(targetMp4Path, buf);
-              const measuredSec = readMp4DurationSec(buf) ?? targetDurationSec;
-              emitSub(100, `Video MP4 ${measuredSec}s selesai diunduh dari Google Flow`);
-              return {
-                filePath: targetMp4Path,
-                publicUrl: `/api/videos/${job.id}.mp4`,
-                durationSec: measuredSec,
-                providerLabel: `Google Flow Browser (${account.label})`,
-                promptUsed: prompt,
-              };
-            }
-          }
-        } else if (newVideoSrc.startsWith('blob:')) {
-          const blobBytes = await page
-            .evaluate(async (u) => {
-              const r = await fetch(u);
-              const ab = await r.arrayBuffer();
-              return Array.from(new Uint8Array(ab));
-            }, newVideoSrc)
-            .catch(() => null);
-          if (blobBytes && blobBytes.length > 50_000) {
-            const buf = Buffer.from(blobBytes);
-            fs.writeFileSync(targetMp4Path, buf);
-            const measuredSec = readMp4DurationSec(buf) ?? targetDurationSec;
-            emitSub(100, `Video MP4 ${measuredSec}s selesai diunduh dari Google Flow`);
-            return {
-              filePath: targetMp4Path,
-              publicUrl: `/api/videos/${job.id}.mp4`,
-              durationSec: measuredSec,
-              providerLabel: `Google Flow Browser (${account.label})`,
-              promptUsed: prompt,
-            };
-          }
-        }
-      }
-
-      // 8B. Detect new generated video thumbnail card in Google Flow ("Semua media" grid -> Opsi lainnya -> Download -> 720p)
+      // 8A. Prioritize finished card Menu -> Download -> highest resolution (4K > 2K > 1080p > Original > 720p)
+      // so we never settle for a lower-resolution preview <video> stream when max resolution is offered.
       const newVideoCard = await page
         .evaluate((knownThumbs) => {
           const imgs = Array.from(document.querySelectorAll('img[alt*="Thumbnail video" i], img[alt*="Generated video" i]'));
@@ -856,7 +1124,7 @@ export async function generateViaFlowBrowser(params: {
         .catch(() => null);
 
       if (newVideoCard) {
-        emitSub(95, `Video ${targetDurationSec}s selesai di Flow, mengunduh MP4 720p...`);
+        emitSub(95, `Video ${targetDurationSec}s selesai di Flow, mengunduh MP4 resolusi tertinggi (4K/1080p)...`);
         await page.waitForTimeout(900);
 
         if (newVideoCard.moreRect && cardDownloadAttempts < 3) {
@@ -868,24 +1136,42 @@ export async function generateViaFlowBrowser(params: {
           await page.mouse.click(mr.left + mr.width / 2, mr.top + mr.height / 2);
           await page.waitForTimeout(700);
 
-          const dlPromise = page.waitForEvent('download', { timeout: 35000 }).catch(() => null);
+          const dlPromise = page.waitForEvent('download', { timeout: 45000 }).catch(() => null);
           const dlMenu = page
             .locator('[role="menuitem"]:has-text("Download"), [role="menuitem"]:has-text("Unduh")')
             .first();
           if (await dlMenu.isVisible().catch(() => false)) {
             await dlMenu.hover().catch(() => {});
-            await page.waitForTimeout(550);
-            const res720Menu = page
-              .locator(
-                '[role="menuitem"]:has-text("720p"), [role="menuitem"]:has-text("Ukuran asli"), [role="menuitem"]:has-text("Original size")'
-              )
+            await page.waitForTimeout(600);
+            const subItemSel = '[role="menuitem"], [role="menuitemradio"]';
+            const resRegexes = [/4k|2160p/i, /2k|1440p/i, /1080p/i, /Ukuran asli|Original size/i, /720p/i];
+            const anySubmenu = page
+              .locator(subItemSel)
+              .filter({ hasText: /4k|2160p|2k|1440p|1080p|Ukuran asli|Original size|720p/i })
               .first();
-            const hasSubmenu = await res720Menu
+            let hasSubmenu = await anySubmenu
               .waitFor({ state: 'visible', timeout: 2200 })
               .then(() => true, () => false);
+            let clickedDirect = false;
+            if (!hasSubmenu) {
+              // Some Flow UIs open the quality submenu on click instead of hover
+              await dlMenu.click({ force: true }).catch(() => {});
+              clickedDirect = true;
+              hasSubmenu = await anySubmenu
+                .waitFor({ state: 'visible', timeout: 1200 })
+                .then(() => true, () => false);
+            }
             if (hasSubmenu) {
-              await res720Menu.click({ force: true }).catch(() => {});
-            } else {
+              for (const rx of resRegexes) {
+                const candidate = page.locator(subItemSel).filter({ hasText: rx }).first();
+                if (await candidate.isVisible().catch(() => false)) {
+                  await candidate.click({ force: true }).catch(() => {});
+                  clickedDirect = true;
+                  break;
+                }
+              }
+            }
+            if (!clickedDirect) {
               await dlMenu.click({ force: true }).catch(() => {});
             }
 
@@ -893,16 +1179,7 @@ export async function generateViaFlowBrowser(params: {
             if (download) {
               await download.saveAs(targetMp4Path);
               if (fs.existsSync(targetMp4Path) && fs.statSync(targetMp4Path).size > 30_000) {
-                const buf = fs.readFileSync(targetMp4Path);
-                const measuredSec = readMp4DurationSec(buf) ?? targetDurationSec;
-                emitSub(100, `Video MP4 ${measuredSec}s selesai diunduh dari Google Flow`);
-                return {
-                  filePath: targetMp4Path,
-                  publicUrl: `/api/videos/${job.id}.mp4`,
-                  durationSec: measuredSec,
-                  providerLabel: `Google Flow Browser (${account.label})`,
-                  promptUsed: prompt,
-                };
+                return finalizeFlowMp4(fs.readFileSync(targetMp4Path), true);
               }
             }
           }
@@ -910,7 +1187,7 @@ export async function generateViaFlowBrowser(params: {
           await page.waitForTimeout(300);
         }
 
-        // Secondary card extraction: double-click card to mount <video src="...=mm,22,15">
+        // Secondary card extraction: double-click card to mount <video> player with Download button
         const ir = newVideoCard.ir;
         await page.mouse.dblclick(ir.left + ir.width / 2, ir.top + ir.height / 2);
         await page.waitForTimeout(1800);
@@ -923,21 +1200,63 @@ export async function generateViaFlowBrowser(params: {
         .first();
       if (await downloadBtn.isVisible().catch(() => false)) {
         const dlPromise = page.waitForEvent('download', { timeout: 25000 }).catch(() => null);
-        await downloadBtn.click().catch(() => { });
+        await downloadBtn.click().catch(() => {});
         const download = await dlPromise;
         if (download) {
           await download.saveAs(targetMp4Path);
           if (fs.existsSync(targetMp4Path) && fs.statSync(targetMp4Path).size > 10_000) {
-            const buf = fs.readFileSync(targetMp4Path);
-            const measuredSec = readMp4DurationSec(buf) ?? targetDurationSec;
-            emitSub(100, `Video MP4 ${measuredSec}s selesai diunduh dari Google Flow`);
-            return {
-              filePath: targetMp4Path,
-              publicUrl: `/api/videos/${job.id}.mp4`,
-              durationSec: measuredSec,
-              providerLabel: `Google Flow Browser (${account.label})`,
-              promptUsed: prompt,
-            };
+            return finalizeFlowMp4(fs.readFileSync(targetMp4Path), true);
+          }
+        }
+      }
+
+      // 8B. Fallback to captured network MP4 or <video src> stream if Download menu wasn't ready/available
+      const hasPreviewStream = Boolean(capture.buffer && capture.buffer.length > 50_000);
+      if (hasPreviewStream && firstPreviewSeenAt === null) {
+        firstPreviewSeenAt = Date.now();
+      }
+      const allowStreamFallback =
+        cardDownloadAttempts >= 2 ||
+        (!newVideoCard && ((firstPreviewSeenAt !== null && Date.now() - firstPreviewSeenAt >= 6000) || elapsedMs >= 25_000));
+
+      if (hasPreviewStream && capture.buffer && (allowStreamFallback || cardDownloadAttempts >= 2)) {
+        return finalizeFlowMp4(capture.buffer, true);
+      }
+
+      const newVideoSrc = allowStreamFallback
+        ? await page
+            .evaluate((known) => {
+              const videos = Array.from(document.querySelectorAll('video, video source'));
+              for (const el of videos) {
+                const src = (el as HTMLVideoElement).currentSrc || el.getAttribute('src') || '';
+                if (src && !known.includes(src) && !src.includes('onboarding')) {
+                  return src;
+                }
+              }
+              return null;
+            }, Array.from(initialSrcs))
+            .catch(() => null)
+        : null;
+
+      if (newVideoSrc) {
+        if (/^https?:\/\//i.test(newVideoSrc)) {
+          const dl = await context.request.get(newVideoSrc).catch(() => null);
+          if (dl && dl.ok()) {
+            const buf = await dl.body();
+            if (buf.length > 50_000) {
+              return finalizeFlowMp4(buf, true);
+            }
+          }
+        } else if (newVideoSrc.startsWith('blob:')) {
+          const blobBytes = await page
+            .evaluate(async (u) => {
+              const r = await fetch(u);
+              const ab = await r.arrayBuffer();
+              return Array.from(new Uint8Array(ab));
+            }, newVideoSrc)
+            .catch(() => null);
+          if (blobBytes && blobBytes.length > 50_000) {
+            return finalizeFlowMp4(Buffer.from(blobBytes), true);
           }
         }
       }
@@ -962,6 +1281,7 @@ export async function generateRealVideo(params: {
   config: OfficeConfig;
   isStopped: () => boolean;
   onProgress?: VideoProgressCallback;
+  onCreditSnapshot?: FlowCreditCallback;
 }): Promise<GeneratedVideoResult> {
   const { config } = params;
   if (config.videoEngine === 'google_veo_api') {

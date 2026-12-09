@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import * as z from 'zod/v4';
 import { notifyOfficeUi, readOfficeState, reportJobProgress, writeOfficeState } from './shared-state';
-import { generateRealVideo, VideoGenerationError } from '../server/providers/videoGenerator';
+import { generateRealVideo, type FlowCreditSnapshot, VideoGenerationError } from '../server/providers/videoGenerator';
 import type { OfficeConfig, VideoJob } from '../shared/types';
 
 const server = new McpServer({
@@ -183,6 +183,7 @@ server.registerTool(
         logs: [],
       };
 
+      let latestCreditSnap: FlowCreditSnapshot | null = null;
       try {
         const res = await generateRealVideo({
           job: syntheticJob,
@@ -191,6 +192,9 @@ server.registerTool(
           isStopped: () => false,
           onProgress: (percent, label) => {
             void reportJobProgress({ jobId: targetJobId, percent, label });
+          },
+          onCreditSnapshot: (snap) => {
+            latestCreditSnap = snap;
           },
         });
         videoFilePath = res.filePath;
@@ -208,6 +212,7 @@ server.registerTool(
                 error: videoErr?.code ?? 'generation_failed',
                 retryable: videoErr?.retryableWithPoolRotation ?? false,
                 accountId: active.id,
+                creditSnapshot: latestCreditSnap,
                 message: err instanceof Error ? err.message : String(err),
               }),
             },
@@ -225,12 +230,53 @@ server.registerTool(
                 error: 'generation_failed',
                 retryable: false,
                 accountId: active.id,
+                creditSnapshot: latestCreditSnap,
                 message: `Render Google Flow (${active.label}) belum menghasilkan file MP4 valid.`,
               }),
             },
           ],
         };
       }
+
+      // Persist credit snapshot when running standalone via MCP
+      if (latestCreditSnap && !skipNotify) {
+        const freshState = readOfficeState();
+        const freshAcc = freshState.flowAccounts.find((a) => a.id === active.id);
+        if (freshAcc) {
+          freshAcc.realCreditsRemaining = (latestCreditSnap as FlowCreditSnapshot).credits;
+          if ((latestCreditSnap as FlowCreditSnapshot).email) freshAcc.email = (latestCreditSnap as FlowCreditSnapshot).email!;
+          if ((latestCreditSnap as FlowCreditSnapshot).planTier) freshAcc.planTier = (latestCreditSnap as FlowCreditSnapshot).planTier;
+          if ((latestCreditSnap as FlowCreditSnapshot).resetLabel) freshAcc.creditResetLabel = (latestCreditSnap as FlowCreditSnapshot).resetLabel;
+          freshAcc.creditCheckedAt = (latestCreditSnap as FlowCreditSnapshot).checkedAt;
+          writeOfficeState(freshState);
+        }
+      }
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                ok: true,
+                videoAssetId: `flow-vid-${Date.now().toString(36)}`,
+                videoFilePath,
+                videoUrl,
+                providerLabel,
+                durationSec,
+                accountId: active.id,
+                accountUsed: active.label,
+                creditSnapshot: latestCreditSnap,
+                rotatedFrom,
+                remainingOnAccount: Math.max(0, active.dailyLimit - (active.usedToday + 1)),
+                promptDigestLength: storyboardPrompt.length,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
     }
 
     const nextUsedToday = active.usedToday + 1;
