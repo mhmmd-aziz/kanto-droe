@@ -324,7 +324,7 @@ server.registerTool(
 
       const nonSamples = state.productCatalog.filter((p) => p.researchSource !== 'sample');
       const samples = state.productCatalog.filter((p) => p.researchSource === 'sample');
-      state.productCatalog = deduplicateProductCatalog([...res.products, ...nonSamples, ...samples], state.jobs).slice(0, 60);
+      state.productCatalog = deduplicateProductCatalog([...res.products, ...nonSamples, ...samples], state.jobs).slice(0, 120);
       state.productSnapshots = snapshots;
       state.researchCursor = rotationStep + 1;
       state.lastTopProductIds = res.products
@@ -333,6 +333,9 @@ server.registerTool(
         .filter(Boolean);
       state.config.lastResearchedAt = new Date().toISOString();
       state.config.lastResearchSummary = `${res.products.length} produk asli dari ${res.sourceSummary}`;
+      if (typeof niche === 'string') {
+        state.config.preferredResearchNiche = niche.trim();
+      }
       writeOfficeState(state);
 
       if (!skipNotify) {

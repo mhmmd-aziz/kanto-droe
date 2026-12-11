@@ -108,6 +108,31 @@ export function getProfilePath(profileId: string): string {
   return dir;
 }
 
+function hasProfileChromeProcess(profileDir: string): boolean {
+  if (process.platform !== 'win32') return false;
+  try {
+    const escaped = profileDir.replace(/'/g, "''");
+    const ps = `@(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${escaped}*' }).Count`;
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], {
+      encoding: 'utf-8',
+      timeout: 5000,
+      windowsHide: true,
+    }).trim();
+    return Number(out) > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function hasProfileCookiesFile(profileId: string): boolean {
+  const cookiesPath = path.join(getProfilePath(profileId), 'Default', 'Network', 'Cookies');
+  try {
+    return fs.existsSync(cookiesPath) && fs.statSync(cookiesPath).size >= 10_000;
+  } catch {
+    return false;
+  }
+}
+
 function getStatusFilePath(profileId: string): string {
   return path.join(getProfilePath(profileId), 'session-status.json');
 }
@@ -262,7 +287,7 @@ export async function logoutBrowserProfile(params: {
       }
     }
 
-    return await inspectContextAuthCookies(profileId, context);
+    return await inspectContextAuthCookies(profileId, context, { allowEmptyReset: true });
   } finally {
     await context.close().catch(() => {});
   }
@@ -270,7 +295,8 @@ export async function logoutBrowserProfile(params: {
 
 export async function inspectContextAuthCookies(
   profileId: string,
-  context: BrowserContext
+  context: BrowserContext,
+  opts?: { allowEmptyReset?: boolean }
 ): Promise<ProfileSessionStatus> {
   const cookies = await context
     .cookies([
@@ -354,6 +380,20 @@ export async function inspectContextAuthCookies(
   }
 
   const prevDisk = getBrowserProfileStatus(profileId);
+  // Guard against transient empty cookie reads while Windows Chrome is finishing SQLite flush
+  if (
+    !opts?.allowEmptyReset &&
+    cookies.length === 0 &&
+    !telegramLoggedIn &&
+    (prevDisk.flowLoggedIn || prevDisk.tiktokLoggedIn || prevDisk.telegramLoggedIn)
+  ) {
+    return {
+      ...prevDisk,
+      isOpen: openContexts.has(profileId),
+      isLocked: isProfileDirLocked(profileId),
+      checkedAt: new Date().toISOString(),
+    };
+  }
   let tiktokHandle: string | null = tiktokLoggedIn ? prevDisk.tiktokHandle ?? null : null;
   let telegramName: string | null = telegramLoggedIn ? prevDisk.telegramName ?? null : null;
 
@@ -684,6 +724,18 @@ export async function verifyProfileSession(
     return st;
   } finally {
     await context.close().catch(() => {});
+    try {
+      const sf = getStatusFilePath(profileId);
+      if (fs.existsSync(sf)) {
+        const cur = JSON.parse(fs.readFileSync(sf, 'utf-8')) as ProfileSessionStatus;
+        if (cur.isLocked) {
+          cur.isLocked = false;
+          fs.writeFileSync(sf, JSON.stringify(cur, null, 2), 'utf-8');
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -803,6 +855,12 @@ async function openInteractiveLoginWindowImpl(params: {
     );
   }
 
+  const profileDir = getProfilePath(profileId);
+  resetCrashRecoveryFlag(profileDir);
+  const existingTikTokSession =
+    kind === 'tiktok' &&
+    (getBrowserProfileStatus(profileId).tiktokLoggedIn || hasProfileCookiesFile(profileId));
+
   const urls =
     kind === 'both'
       ? ['https://flow.google.com/', 'https://www.tiktok.com/tiktokstudio/upload?from=webapp']
@@ -810,6 +868,8 @@ async function openInteractiveLoginWindowImpl(params: {
       ? ['https://flow.google.com/']
       : kind === 'telegram'
       ? ['https://web.telegram.org/k/']
+      : existingTikTokSession
+      ? ['https://www.tiktok.com/tiktokstudio/upload?from=webapp']
       : ['https://www.tiktok.com/login'];
 
   const existing = openContexts.get(profileId);
@@ -830,8 +890,6 @@ async function openInteractiveLoginWindowImpl(params: {
     }
   }
 
-  const profileDir = getProfilePath(profileId);
-  resetCrashRecoveryFlag(profileDir);
   const browserInfo = findBrowserExecutable();
 
   // Launch genuine unmodified Chrome without Playwright flags (--no-sandbox / --enable-automation)
@@ -884,27 +942,26 @@ async function openInteractiveLoginWindowImpl(params: {
       );
     }
 
-    // Poll until the user closes the login Chrome window, then auto-read saved cookies
+    // Poll until the user closes the login Chrome window & all child Chrome processes finish flushing Cookies
     let sawLocked = false;
     let attempts = 0;
     const watcher = setInterval(() => {
       attempts += 1;
-      const locked = isProfileDirLocked(profileId);
+      const locked = isProfileDirLocked(profileId) || hasProfileChromeProcess(profileDir);
       if (locked) sawLocked = true;
       if ((sawLocked && !locked) || attempts > 300) {
         clearInterval(watcher);
         nativeLoginWatchers.delete(profileId);
         if (!locked) {
-          // Allow Windows Chrome ~900ms to finish flushing SQLite cookie journal before verifying
           setTimeout(() => {
-            void verifyProfileSession(profileId)
+            void verifyProfileSession(profileId, { refreshIdentity: true })
               .then((st) => {
                 if (onStatusChange) onStatusChange(st);
               })
               .catch(() => {
                 if (onStatusChange) onStatusChange(getBrowserProfileStatus(profileId));
               });
-          }, 900);
+          }, 1400);
         }
       }
     }, 2000);

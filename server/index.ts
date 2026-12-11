@@ -37,6 +37,7 @@ import {
   resolveFlowProfileId,
   resolveTelegramProfileId,
   resolveTiktokProfileId,
+  hasProfileCookiesFile,
   verifyProfileSession,
 } from './providers/browserSession';
 import { describeUploadedModelPhoto } from './skillDesigner';
@@ -1556,6 +1557,26 @@ const startListening = () => {
     console.log(`[KANTOR AI] Server & WebSocket berjalan di http://localhost:${PORT}`);
     // Auto-connect built-in / configured MCP servers via real stdio transport
     void mcpClientManager.connectAll(() => officeOrchestrator.broadcastState());
+    // Silently heal any Chrome profile whose Cookies DB already has saved login while session-status.json is stale
+    if (process.env.KANTOR_AI_SKIP_STARTUP_PRUNE !== '1') {
+      void (async () => {
+        const st = officeStore.getState();
+        const checked = new Set<string>();
+        for (const acc of st.uploadAccounts.filter((a) => a.platform === 'tiktok')) {
+          const pId = resolveTiktokProfileId(acc, st.config);
+          if (checked.has(pId)) continue;
+          checked.add(pId);
+          const cur = getBrowserProfileStatus(pId);
+          if (!cur.isLocked && !cur.tiktokLoggedIn && hasProfileCookiesFile(pId)) {
+            const healed = await verifyProfileSession(pId, { refreshIdentity: true }).catch(() => null);
+            if (healed && (healed.tiktokLoggedIn || healed.flowLoggedIn)) {
+              syncProfileIdentityToStore(pId, healed);
+              officeOrchestrator.broadcastState();
+            }
+          }
+        }
+      })();
+    }
   });
 };
 

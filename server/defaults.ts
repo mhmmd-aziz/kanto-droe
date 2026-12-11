@@ -903,6 +903,7 @@ export const DEFAULT_CONFIG: OfficeConfig = {
   defaultModelImageUrl: DEFAULT_MODEL_PUBLIC_URL,
   defaultModelDescription: DEFAULT_MODEL_VISUAL_DESC,
   preferredSkillType: 'auto',
+  preferredResearchNiche: '',
   autoResearchTikTok: true,
   uiExperienceMode: 'simple',
   orchestratorFramework: 'built_in',

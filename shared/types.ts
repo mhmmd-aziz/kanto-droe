@@ -239,6 +239,8 @@ export interface VideoJobLog {
 export interface VideoJob {
   id: string;
   cycleNumber: number;
+  batchIndex?: number;
+  batchTotal?: number;
   productName: string;
   category: string;
   sourcePlatform: 'shopee' | 'tiktok';
@@ -404,6 +406,7 @@ export interface OfficeConfig {
   defaultModelImageUrl?: string;
   defaultModelDescription?: string;
   preferredSkillType?: ProductSkillType;
+  preferredResearchNiche?: string;
   autoResearchTikTok?: boolean;
   uiExperienceMode?: 'simple' | 'pro';
   lastResearchedAt?: string;

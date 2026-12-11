@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type { BrowserContext, Page } from 'playwright-core';
 import type { OfficeConfig, ProductSeed, UploadAccount, VideoJob } from '../../shared/types';
+import { getResearchNichePreset, matchesProductNiche, scoreProductNicheMatch } from '../../shared/models';
 import { callLiveLlmIfConfigured } from '../liveLlm';
 import { detectSkillForProduct, extractDimensionsCm, normalizeDimensionsCm } from '../skillDesigner';
 import {
@@ -203,10 +204,12 @@ async function readTikTokStudioRecentTitles(page: Page): Promise<{ loggedIn: boo
  */
 async function scrapeTokopediaTikTokShopCatalog(
   page: Page,
-  query: string
+  query: string,
+  pageNum = 1
 ): Promise<RawTikTokScrapedItem[]> {
   // ob=5 sorts best/popular relevant; pmin=25000 avoids ultra-low-margin Rp1rb filler items
-  const url = `https://www.tokopedia.com/search?st=product&ob=5&pmin=25000&q=${encodeURIComponent(query)}`;
+  const pageParam = pageNum > 1 ? `&page=${pageNum}` : '';
+  const url = `https://www.tokopedia.com/search?st=product&ob=5&pmin=25000${pageParam}&q=${encodeURIComponent(query)}`;
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 24_000 }).catch(() => {});
   await page.waitForTimeout(3200);
   await page.mouse.wheel(0, 650).catch(() => {});
@@ -291,9 +294,13 @@ function sanitizeCleanProductTitle(raw: string): string {
 /**
  * Canonical deduplication key so identical TikTok Product IDs or renamed copies never duplicate in catalog.
  */
-export function canonicalProductKey(name?: string, tiktokProductId?: string): string {
+export function canonicalProductKey(name?: string, tiktokProductId?: string, productUrl?: string): string {
   const pid = (tiktokProductId || '').trim();
   if (pid) return `tt:${pid}`;
+  const cleanUrl = (productUrl || '').split('?')[0].trim().toLowerCase();
+  if (cleanUrl && /^https?:\/\//i.test(cleanUrl)) {
+    return `url:${cleanUrl.slice(0, 120)}`;
+  }
   const clean = sanitizeCleanProductTitle(name || '')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -325,7 +332,7 @@ export function deduplicateProductCatalog(items: ProductSeed[], jobs: VideoJob[]
 
   const byKey = new Map<string, ProductSeed>();
   for (const item of items) {
-    const k = canonicalProductKey(item.productName, item.tiktokProductId);
+    const k = canonicalProductKey(item.productName, item.tiktokProductId, item.productUrl);
     const idStats = item.tiktokProductId ? promoCounts.get(`tt:${item.tiktokProductId.trim()}`) : undefined;
     const nameStats = promoCounts.get(canonicalProductKey(item.productName));
     const mergedPromoCount = Math.max(idStats?.count ?? 0, nameStats?.count ?? 0, item.promotionCount ?? 0);
@@ -347,7 +354,8 @@ export function deduplicateProductCatalog(items: ProductSeed[], jobs: VideoJob[]
     const scoreCand =
       (candidate.tiktokProductId ? 1000 : 0) +
       (candidate.productImageUrl ? 100 : 0) +
-      (candidate.weeklyGrowthScore ?? candidate.trendScore ?? 0);
+      (candidate.weeklyGrowthScore ?? candidate.trendScore ?? 0) +
+      (Date.parse(candidate.fetchedAt || '') > Date.parse(existing.fetchedAt || '') ? 20 : 0);
     const scoreExist =
       (existing.tiktokProductId ? 1000 : 0) +
       (existing.productImageUrl ? 100 : 0) +
@@ -562,7 +570,7 @@ async function probeTokopediaCompetitionForProduct(
 function scoreCandidatePerformance(
   item: RawTikTokScrapedItem,
   opts: {
-    nicheWords: string[];
+    niche?: string;
     promotedIds: Set<string>;
     promotedNames: Set<string>;
     recentStudioText: string;
@@ -636,10 +644,17 @@ function scoreCandidatePerformance(
     ? 'green_rising'
     : 'steady';
 
-  const nicheBonus = opts.nicheWords.reduce(
-    (acc, w) => (item.title.toLowerCase().includes(w) ? acc + 20 : acc),
-    0
-  );
+  const nicheHits = opts.niche
+    ? scoreProductNicheMatch(
+        {
+          productName: item.title,
+          category: item.category,
+          tiktokShowcaseTitle: item.tiktokShowcaseTitle,
+        },
+        opts.niche
+      )
+    : 0;
+  const nicheBonus = nicheHits * 45;
   const promoPenalty = isAlreadyPromoted ? -65 : 0;
   const rotationPenalty = wasLastTop ? -22 : 0;
   const showcaseReadyBonus = item.tiktokProductId ? 14 : 0;
@@ -720,13 +735,21 @@ export async function researchRealTikTokProducts(params: {
   await closeProfileBrowser(profileId);
   const downloadedMap = new Map<string, { filePath: string; publicUrl: string }>();
 
-  const nicheWords = (niche || '')
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((w) => w.length >= 3);
+  const activeNiche = (niche || '').trim();
+  const activePreset = getResearchNichePreset(activeNiche);
   const promotedIdsSet = new Set(promotedProductIds.map((id) => id.trim()).filter(Boolean));
   const promotedNamesSet = new Set(existingProductNames.map((n) => canonicalProductKey(n)));
   const lastTopSet = new Set(lastTopProductIds.map((id) => id.trim()).filter(Boolean));
+  const matchesActiveNiche = (item: RawTikTokScrapedItem) =>
+    !activeNiche ||
+    matchesProductNiche(
+      {
+        productName: item.title,
+        category: item.category,
+        tiktokShowcaseTitle: item.tiktokShowcaseTitle,
+      },
+      activeNiche
+    );
 
   await withPersistentBrowser(profileId, async (context, page) => {
     // 1. Check TikTok Studio session + recent posts so we avoid repeating user's already-posted products
@@ -748,20 +771,48 @@ export async function researchRealTikTokProducts(params: {
         sc.stockDelta7d = updateAndRead7DayDelta(productSnapshots, sc.tiktokProductId, sc.stockNum);
       }
     }
-    if (showcaseItems.length > 0) {
+    const filteredShowcase = activeNiche ? showcaseItems.filter(matchesActiveNiche) : showcaseItems;
+    if (filteredShowcase.length > 0) {
+      rawItems.push(...filteredShowcase);
+      usedSources.push(
+        activeNiche
+          ? `Etalase TikTok (${filteredShowcase.length}/${showcaseItems.length} cocok kategori)`
+          : `Etalase Keranjang TikTok (${filteredShowcase.length} produk)`
+      );
+    } else if (showcaseItems.length > 0 && !activeNiche) {
       rawItems.push(...showcaseItems);
       usedSources.push(`Etalase Keranjang TikTok (${showcaseItems.length} produk)`);
     }
 
-    // 3. Always scan rotated live Tokopedia-TikTokShop niches (both when Showcase > 0 & fallback) for market velocity
+    // 3. Scan focused rotated category queries when niche is selected, or rotated live Tokopedia-TikTokShop niches
     const poolIdx = Math.abs(rotationStep) % ROTATING_NICHE_POOLS.length;
-    const marketQueries = niche?.trim() ? [niche.trim()] : ROTATING_NICHE_POOLS[poolIdx];
-    const perQueryTake = niche?.trim() ? 10 : 5;
+    const presetQueries = activePreset?.searchQueries ?? [];
+    let marketQueries: string[];
+    let pageNum = 1;
+    if (activeNiche) {
+      if (presetQueries.length >= 2) {
+        const startIdx = (Math.abs(rotationStep) * 2) % presetQueries.length;
+        marketQueries = [
+          presetQueries[startIdx],
+          presetQueries[(startIdx + 1) % presetQueries.length],
+        ];
+        pageNum = (Math.floor(Math.abs(rotationStep) / Math.max(1, Math.ceil(presetQueries.length / 2))) % 2) + 1;
+      } else {
+        marketQueries = [activeNiche];
+      }
+    } else {
+      marketQueries = ROTATING_NICHE_POOLS[poolIdx];
+    }
+
+    const perQueryTake = activeNiche ? (marketQueries.length > 1 ? 7 : 12) : 5;
     let marketFoundCount = 0;
     for (const q of marketQueries) {
-      const found = await scrapeTokopediaTikTokShopCatalog(page, q);
+      const found = await scrapeTokopediaTikTokShopCatalog(page, q, pageNum);
       if (found.length > 0) {
-        for (const f of found.slice(0, perQueryTake)) {
+        const matchedFound = activeNiche ? found.filter(matchesActiveNiche) : found;
+        // Strict zero-leak: when activeNiche is selected, ONLY accept matched items (never dump unmatched queries)
+        const pickedFound = matchedFound.slice(0, perQueryTake);
+        for (const f of pickedFound) {
           // Flag mega-saturated market items unless they have strong recent rating/traction
           f.risingHitsCount = f.soldScore >= 85 && f.soldScore <= 96 ? 4 : 2;
           rawItems.push(f);
@@ -770,21 +821,34 @@ export async function researchRealTikTokProducts(params: {
       }
     }
     if (marketFoundCount > 0) {
-      usedSources.push(`Riset Tren Pasar #${poolIdx + 1} (${marketFoundCount} item)`);
+      usedSources.push(
+        activeNiche
+          ? `Riset Tren ${activePreset?.label || activeNiche} #${(Math.abs(rotationStep) % 6) + 1} (${marketFoundCount} item)`
+          : `Riset Tren Pasar #${poolIdx + 1} (${marketFoundCount} item)`
+      );
     }
 
-    // 4. Pre-rank to choose top 6 diverse, unpromoted Showcase candidates and measure real creator/seller competition
+    if (rawItems.length === 0 && activeNiche) {
+      throw new TiktokResearchError(
+        'no_products_found',
+        `Belum ditemukan produk kategori "${activePreset?.label || activeNiche}" pada pencarian ini. Klik "Perbarui Riset TikTok" untuk mencoba kata kunci berikutnya atau pilih "Semua Lagi Laris".`
+      );
+    }
+
+    // 4. Strictly prefer category-matched candidates before probing competition & downloading photos
     emitRes(48, 'Menganalisis performa 7 hari & rasio permintaan vs kompetitor...');
-    const preScored = [...rawItems].sort((a, b) => {
+    const nicheSubset = activeNiche ? rawItems.filter(matchesActiveNiche) : rawItems;
+    const activeCandidates = nicheSubset.length > 0 ? nicheSubset : rawItems;
+    const preScored = [...activeCandidates].sort((a, b) => {
       const sa = scoreCandidatePerformance(a, {
-        nicheWords,
+        niche: activeNiche || undefined,
         promotedIds: promotedIdsSet,
         promotedNames: promotedNamesSet,
         recentStudioText,
         lastTopIds: lastTopSet,
       });
       const sb = scoreCandidatePerformance(b, {
-        nicheWords,
+        niche: activeNiche || undefined,
         promotedIds: promotedIdsSet,
         promotedNames: promotedNamesSet,
         recentStudioText,
@@ -793,9 +857,7 @@ export async function researchRealTikTokProducts(params: {
       return sb.totalScore - sa.totalScore;
     });
 
-    const probeTargets = preScored
-      .filter((item) => item.source === 'tiktok_showcase')
-      .slice(0, 6);
+    const probeTargets = preScored.slice(0, 6);
     for (const target of probeTargets) {
       const comp = await probeTokopediaCompetitionForProduct(page, target.title);
       target.sellerCompetitionCount = comp.listingCount;
@@ -806,16 +868,16 @@ export async function researchRealTikTokProducts(params: {
     }
 
     // Final sort with competition ratio & 7-day trend included before downloading thumbnails
-    rawItems.sort((a, b) => {
+    activeCandidates.sort((a, b) => {
       const sa = scoreCandidatePerformance(a, {
-        nicheWords,
+        niche: activeNiche || undefined,
         promotedIds: promotedIdsSet,
         promotedNames: promotedNamesSet,
         recentStudioText,
         lastTopIds: lastTopSet,
       });
       const sb = scoreCandidatePerformance(b, {
-        nicheWords,
+        niche: activeNiche || undefined,
         promotedIds: promotedIdsSet,
         promotedNames: promotedNamesSet,
         recentStudioText,
@@ -823,6 +885,7 @@ export async function researchRealTikTokProducts(params: {
       });
       return sb.totalScore - sa.totalScore;
     });
+    rawItems.splice(0, rawItems.length, ...activeCandidates);
 
     // Download clean studio thumbnails for top candidates
     const dlCount = Math.min(rawItems.length, Math.max(12, limit + 4));
@@ -858,7 +921,7 @@ export async function researchRealTikTokProducts(params: {
 
   const scoredPairs = (filteredRaw.length >= 3 ? filteredRaw : rawItems).map((item) => {
     const perf = scoreCandidatePerformance(item, {
-      nicheWords,
+      niche: activeNiche || undefined,
       promotedIds: promotedIdsSet,
       promotedNames: promotedNamesSet,
       recentStudioText,
@@ -902,7 +965,11 @@ export async function researchRealTikTokProducts(params: {
     const llmRes = await callLiveLlmIfConfigured({
       modelId: 'gemini-3-flash',
       systemPrompt:
-        'Anda analis produk TikTok Shop Affiliate Indonesia. Prioritaskan produk dengan tren mingguan hijau (naik), rasio permintaan lebih tinggi dari jumlah kreator/penjual, dan hindari produk dengan saturasi terlalu jenuh atau yang sudah sering dipakai. Setiap idx maksimal dipilih 1 kali (jangan duplikat). Jika produk furniture/rumah tangga (sofa, bean bag, meja, kursi, rak, lemari, cermin, organizer, perlengkapan rumah), wajib deteksi skillType "furniture" dan isi dimensionsCm dengan satuan cm yang jelas. Keluarkan HANYA JSON array valid.',
+        `Anda analis produk TikTok Shop Affiliate Indonesia.${
+          activeNiche
+            ? ` FOKUS KATEGORI WAJIB: "${activePreset?.label || activeNiche}" — HANYA pilih produk yang benar-benar sesuai kategori ini, jangan campurkan produk kategori lain.`
+            : ''
+        } Prioritaskan produk dengan tren mingguan hijau (naik), rasio permintaan lebih tinggi dari jumlah kreator/penjual, dan hindari produk dengan saturasi terlalu jenuh atau yang sudah sering dipakai. Setiap idx maksimal dipilih 1 kali (jangan duplikat). Jika produk furniture/rumah tangga (sofa, bean bag, meja, kursi, rak, lemari, cermin, organizer, perlengkapan rumah), wajib deteksi skillType "furniture" dan isi dimensionsCm dengan satuan cm yang jelas. Keluarkan HANYA JSON array valid.`,
       userPrompt: `Kandidat produk hasil riset:\n${JSON.stringify(llmInput)}\n\nKeluarkan maksimal ${limit} item unik JSON array:\n[{"idx":0,"productName":"Nama bersih 3-6 kata","tiktokProductQuery":"2-4 kata kunci pencarian keranjang kuning","category":"Kategori produk","skillType":"furniture atau bebas","dimensionsCm":"WAJIB ukuran P x L x T cm bila furniture (ambil dari detectedDimensionsCm/rawTitle)","sellingPoints":["keunggulan 1","keunggulan 2","keunggulan 3"],"potentialReason":"1 kalimat ringkas merujuk performa 7 hari & kompetisi kreator"}]`,
       geminiApiKey: config.geminiApiKey,
       anthropicApiKey: config.anthropicApiKey,
@@ -1036,10 +1103,11 @@ export async function researchRealTikTokProducts(params: {
   }
 
   const dedupedProducts = deduplicateProductCatalog(structuredProducts).slice(0, limit);
-  emitRes(100, `Riset selesai (${dedupedProducts.length} produk tren hijau & belum jenuh)`);
+  const nichePrefix = activeNiche ? `[${activePreset?.label || activeNiche}] ` : '';
+  emitRes(100, `Riset ${nichePrefix}selesai (${dedupedProducts.length} produk tren hijau & belum jenuh)`);
   return {
     ok: true,
-    sourceSummary: usedSources.join(' + '),
+    sourceSummary: `${nichePrefix}${usedSources.join(' + ')}`,
     products: dedupedProducts,
   };
 }

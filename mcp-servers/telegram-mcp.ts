@@ -183,6 +183,8 @@ server.registerTool(
       tiktokProductQuery: z.string().optional(),
       productUrl: z.string().optional(),
       durationSec: z.number().optional().default(10),
+      batchIndex: z.number().int().optional(),
+      batchTotal: z.number().int().optional(),
       skipStateWrite: z.boolean().optional().default(false),
     },
   },
@@ -208,6 +210,8 @@ server.registerTool(
     tiktokProductQuery,
     productUrl,
     durationSec,
+    batchIndex,
+    batchTotal,
     skipStateWrite,
   }) => {
     const state = readOfficeState();
@@ -223,7 +227,9 @@ server.registerTool(
 
     const syntheticJob: VideoJob = {
       id: jobId || `mcp-tg-${Date.now().toString(36)}`,
-      cycleNumber: 0,
+      cycleNumber: batchIndex ?? 0,
+      batchIndex,
+      batchTotal,
       productName,
       category: 'TikTok Affiliate',
       sourcePlatform: 'tiktok',

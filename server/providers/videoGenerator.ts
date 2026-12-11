@@ -1136,7 +1136,7 @@ export async function generateViaFlowBrowser(params: {
           await page.mouse.click(mr.left + mr.width / 2, mr.top + mr.height / 2);
           await page.waitForTimeout(700);
 
-          const dlPromise = page.waitForEvent('download', { timeout: 45000 }).catch(() => null);
+          const dlPromise = page.waitForEvent('download', { timeout: 18000 }).catch(() => null);
           const dlMenu = page
             .locator('[role="menuitem"]:has-text("Download"), [role="menuitem"]:has-text("Unduh")')
             .first();
@@ -1144,7 +1144,6 @@ export async function generateViaFlowBrowser(params: {
             await dlMenu.hover().catch(() => {});
             await page.waitForTimeout(600);
             const subItemSel = '[role="menuitem"], [role="menuitemradio"]';
-            const resRegexes = [/4k|2160p/i, /2k|1440p/i, /1080p/i, /Ukuran asli|Original size/i, /720p/i];
             const anySubmenu = page
               .locator(subItemSel)
               .filter({ hasText: /4k|2160p|2k|1440p|1080p|Ukuran asli|Original size|720p/i })
@@ -1162,13 +1161,57 @@ export async function generateViaFlowBrowser(params: {
                 .then(() => true, () => false);
             }
             if (hasSubmenu) {
-              for (const rx of resRegexes) {
-                const candidate = page.locator(subItemSel).filter({ hasText: rx }).first();
-                if (await candidate.isVisible().catch(() => false)) {
+              // Pick the highest ENABLED / UNLOCKED resolution item, skipping greyed-out "4K Upgrade" locks.
+              const bestIdx = await page
+                .evaluate((sel) => {
+                  const items = Array.from(document.querySelectorAll(sel));
+                  const priorityOf = (txt: string): number => {
+                    if (/270p|gif/i.test(txt)) return -1;
+                    if (/4k|2160p/i.test(txt)) return 5;
+                    if (/2k|1440p/i.test(txt)) return 4;
+                    if (/1080p/i.test(txt)) return 3;
+                    if (/720p/i.test(txt)) return 2;
+                    if (/ukuran asli|original size/i.test(txt)) return 1;
+                    return 0;
+                  };
+                  let chosenIdx = -1;
+                  let chosenScore = -1;
+                  for (let i = 0; i < items.length; i += 1) {
+                    const el = items[i] as HTMLElement;
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width <= 0 || rect.height <= 0) continue;
+                    const st = window.getComputedStyle(el);
+                    if (st.display === 'none' || st.visibility === 'hidden' || st.pointerEvents === 'none') continue;
+                    if (Number(st.opacity) < 0.7) continue;
+                    if (
+                      el.getAttribute('aria-disabled') === 'true' ||
+                      el.hasAttribute('disabled') ||
+                      el.hasAttribute('data-disabled')
+                    ) {
+                      continue;
+                    }
+                    const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (/\bupgrade\b|tingkatkan paket|berlangganan/i.test(txt)) continue;
+                    const hasUpgradeBadge = Array.from(el.querySelectorAll('button, span, div')).some((c) =>
+                      /\bupgrade\b/i.test((c.textContent || '').trim())
+                    );
+                    if (hasUpgradeBadge) continue;
+                    const p = priorityOf(txt);
+                    if (p > chosenScore) {
+                      chosenScore = p;
+                      chosenIdx = i;
+                    }
+                  }
+                  return chosenIdx;
+                }, subItemSel)
+                .catch(() => -1);
+
+              if (bestIdx >= 0) {
+                const candidate = page.locator(subItemSel).nth(bestIdx);
+                await candidate.click({ timeout: 5000 }).catch(async () => {
                   await candidate.click({ force: true }).catch(() => {});
-                  clickedDirect = true;
-                  break;
-                }
+                });
+                clickedDirect = true;
               }
             }
             if (!clickedDirect) {

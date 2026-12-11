@@ -83,6 +83,7 @@ class OfficeStore {
               return savedDesc;
             })(),
             preferredSkillType: parsed.config?.preferredSkillType || 'auto',
+            preferredResearchNiche: parsed.config?.preferredResearchNiche ?? '',
             autoResearchTikTok: parsed.config?.autoResearchTikTok ?? true,
             fastUploadMode: parsed.config?.fastUploadMode ?? true,
             requireYellowBasket: parsed.config?.requireYellowBasket ?? true,

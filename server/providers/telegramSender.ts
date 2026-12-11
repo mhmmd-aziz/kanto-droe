@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type { Page } from 'playwright-core';
 import type { TelegramAccount, TelegramGroupTarget, VideoJob } from '../../shared/types';
-import { formatIdr } from '../../shared/models';
+import { extractProductIdsFromUrl, formatIdr } from '../../shared/models';
 import { withPersistentBrowser } from './browserSession';
 
 export class TelegramDeliveryError extends Error {
@@ -62,6 +62,8 @@ function escapeHtml(raw: string): string {
 }
 
 function buildSeparatedCopyMessages(job: VideoJob): {
+  seqTag: string;
+  videoMarkerText: string;
   copyCaptionText: string;
   copyProductIdText: string;
 } {
@@ -72,13 +74,20 @@ function buildSeparatedCopyMessages(job: VideoJob): {
       .join('\n\n')
       .trim() || job.productName;
 
+  const urlIds = extractProductIdsFromUrl(job.productUrl);
   const copyProductIdText =
     job.tiktokProductId?.trim() ||
+    urlIds[0] ||
     job.productUrl?.trim() ||
     job.tiktokProductQuery?.trim() ||
     job.productName;
 
-  return { copyCaptionText, copyProductIdText };
+  const seqNum = job.batchIndex && job.batchIndex > 0 ? job.batchIndex : job.cycleNumber || 1;
+  const seqTag =
+    job.batchTotal && job.batchTotal > 1 ? `Video #${seqNum}/${job.batchTotal}` : `Video #${seqNum}`;
+  const videoMarkerText = `[${seqTag}] ${job.productName}`.slice(0, 240);
+
+  return { seqTag, videoMarkerText, copyCaptionText, copyProductIdText };
 }
 
 export function buildTelegramCopyPacketHtml(params: {
@@ -93,9 +102,9 @@ export function buildTelegramCopyPacketHtml(params: {
   detailHtml: string;
 } {
   const { job } = params;
-  const { copyCaptionText, copyProductIdText } = buildSeparatedCopyMessages(job);
+  const { seqTag, copyCaptionText, copyProductIdText } = buildSeparatedCopyMessages(job);
   return {
-    videoCaption: '',
+    videoCaption: `<b>[${escapeHtml(seqTag)}]</b> ${escapeHtml(job.productName)}`.slice(0, 300),
     copyCaptionText,
     copyProductIdText,
     detailHtml: `<pre>${escapeHtml(copyCaptionText)}</pre>\n\n<code>${escapeHtml(copyProductIdText)}</code>`.slice(0, 4050),
@@ -113,9 +122,9 @@ export function buildTelegramCopyPacketPlainText(params: {
   copyProductIdText: string;
   detailText: string;
 } {
-  const { copyCaptionText, copyProductIdText } = buildSeparatedCopyMessages(params.job);
+  const { videoMarkerText, copyCaptionText, copyProductIdText } = buildSeparatedCopyMessages(params.job);
   return {
-    mediaCaption: '',
+    mediaCaption: videoMarkerText,
     copyCaptionText,
     copyProductIdText,
     detailText: `${copyCaptionText}\n\n${copyProductIdText}`.slice(0, 4050),
@@ -228,7 +237,8 @@ export async function sendVideoToTelegram(params: {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 36);
-  const fileName = `${safeSlug || 'kantor-ai'}-${width}x${height}-${params.job.id}.mp4`;
+  const seqPrefix = `v${String(params.job.batchIndex || params.job.cycleNumber || 1).padStart(2, '0')}`;
+  const fileName = `${seqPrefix}-${safeSlug || 'kantor-ai'}-${width}x${height}-${params.job.id}.mp4`;
 
   const form = new FormData();
   form.append('chat_id', chatId);

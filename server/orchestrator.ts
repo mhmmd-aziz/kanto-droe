@@ -15,7 +15,13 @@ import type {
   VideoJobLog,
   WorkerNodeId,
 } from '../shared/types';
-import { calculateTokenCostUsd, MODEL_SPECS } from '../shared/models';
+import {
+  calculateTokenCostUsd,
+  extractProductIdsFromUrl,
+  matchesProductNiche,
+  MODEL_SPECS,
+  scoreProductNicheMatch,
+} from '../shared/models';
 import { officeStore } from './store';
 import { callLiveLlmIfConfigured } from './liveLlm';
 import { createInitialMetrics } from './defaults';
@@ -202,6 +208,9 @@ class OfficeOrchestrator {
     errorMessage?: string;
   }> {
     const state = officeStore.getState();
+    if (typeof niche === 'string') {
+      state.config.preferredResearchNiche = niche.trim();
+    }
     const tiktokAccs = state.uploadAccounts.filter((a) => a.enabled && a.platform === 'tiktok');
     const chosenId = preferredAccountId || state.config.selectedUploadAccountId;
     const preferredAcc = tiktokAccs.find((a) => a.id === chosenId) ?? tiktokAccs[0];
@@ -310,7 +319,7 @@ class OfficeOrchestrator {
         state.productCatalog = deduplicateProductCatalog(
           [...result.products, ...keptReal, ...samples],
           state.jobs
-        ).slice(0, 60);
+        ).slice(0, 120);
         state.researchCursor = (state.researchCursor ?? 0) + 1;
         state.lastTopProductIds = result.products
           .slice(0, 6)
@@ -572,33 +581,36 @@ class OfficeOrchestrator {
       return done.keys.has(canonicalProductKey(p.productName, p.tiktokProductId));
     };
 
+    const activeNiche = (opts.niche ?? state.config.preferredResearchNiche ?? '').trim();
     const selectRankedTopProducts = (limit: number): ProductSeed[] => {
       const done = getCompletedProductKeys();
-      const nicheWords = (opts.niche || '')
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((w) => w.length >= 3);
       const scoreOf = (p: ProductSeed) => {
-        const hay = `${p.productName} ${p.category}`.toLowerCase();
-        const nicheBonus = nicheWords.reduce((sum, w) => (hay.includes(w) ? sum + 25 : sum), 0);
-        const showcaseBonus = p.tiktokProductId ? 1000 : 0;
+        const nicheBonus = activeNiche ? scoreProductNicheMatch(p, activeNiche) * 400 : 0;
+        const showcaseBonus = p.tiktokProductId ? (activeNiche ? 250 : 1000) : 0;
         const realBonus = p.researchSource && p.researchSource !== 'sample' ? 300 : 0;
         const unusedBonus = !isAlreadyDoneProduct(p, done) ? 250 : 0;
         const greenBonus = p.weeklyTrendStatus === 'green_rising' ? 60 : p.isSaturated ? -35 : 0;
-        return showcaseBonus + realBonus + unusedBonus + greenBonus + nicheBonus + (p.weeklyGrowthScore ?? p.trendScore);
+        return nicheBonus + showcaseBonus + realBonus + unusedBonus + greenBonus + (p.weeklyGrowthScore ?? p.trendScore);
       };
       const requireShowcase =
         (opts.requireYellowBasket ?? state.config.requireYellowBasket !== false) &&
         state.config.tiktokUploadEngine !== 'simulation';
-      const candidates = state.productCatalog.filter((p) =>
+      const baseCandidates = state.productCatalog.filter((p) =>
         requireShowcase ? Boolean(p.tiktokProductId) && p.researchSource !== 'sample' : true
       );
+      const nicheMatched = activeNiche ? baseCandidates.filter((p) => matchesProductNiche(p, activeNiche)) : baseCandidates;
+      const candidates = nicheMatched.length > 0 ? nicheMatched : baseCandidates;
       return [...candidates].sort((a, b) => scoreOf(b) - scoreOf(a)).slice(0, limit);
     };
 
     const doneBefore = getCompletedProductKeys();
     const unusedShowcaseCount = state.productCatalog.filter(
-      (p) => p.researchSource && p.researchSource !== 'sample' && Boolean(p.tiktokProductId) && !isAlreadyDoneProduct(p, doneBefore)
+      (p) =>
+        p.researchSource &&
+        p.researchSource !== 'sample' &&
+        Boolean(p.tiktokProductId) &&
+        !isAlreadyDoneProduct(p, doneBefore) &&
+        (!activeNiche || matchesProductNiche(p, activeNiche))
     ).length;
     const isRealMode =
       state.config.videoEngine !== 'simulation' || state.config.tiktokUploadEngine !== 'simulation';
@@ -840,18 +852,22 @@ class OfficeOrchestrator {
       (p.tiktokProductId ? doneIds.has(p.tiktokProductId.trim()) : false) ||
       doneKeys.has(canonicalProductKey(p.productName, p.tiktokProductId));
 
+    const activeNiche = (state.config.preferredResearchNiche || '').trim();
     const realItems = state.productCatalog.filter((p) => p.researchSource && p.researchSource !== 'sample');
-    const unusedReal = realItems.filter((p) => !isDone(p));
+    const nicheReal = activeNiche ? realItems.filter((p) => matchesProductNiche(p, activeNiche)) : realItems;
+    const realPool = nicheReal.length > 0 ? nicheReal : realItems;
+    const unusedReal = realPool.filter((p) => !isDone(p));
     const rankWeight = (p: ProductSeed) =>
-      (p.tiktokProductId ? 1000 : 0) +
+      (activeNiche ? scoreProductNicheMatch(p, activeNiche) * 400 : 0) +
+      (p.tiktokProductId ? (activeNiche ? 250 : 1000) : 0) +
       (p.weeklyTrendStatus === 'green_rising' ? 80 : p.isSaturated ? -40 : 0) +
       (p.weeklyGrowthScore ?? p.trendScore);
 
     if (unusedReal.length > 0) {
       return unusedReal.sort((a, b) => rankWeight(b) - rankWeight(a))[0];
     }
-    if (realItems.length > 0) {
-      return realItems.sort((a, b) => (a.promotionCount ?? 0) - (b.promotionCount ?? 0))[(cycleNum - 1) % realItems.length];
+    if (realPool.length > 0) {
+      return realPool.sort((a, b) => (a.promotionCount ?? 0) - (b.promotionCount ?? 0))[(cycleNum - 1) % realPool.length];
     }
 
     const pool =
@@ -1201,6 +1217,7 @@ class OfficeOrchestrator {
     const doneKeys = new Set(
       state.jobs.filter((j) => j.status === 'completed').map((j) => canonicalProductKey(j.productName, j.tiktokProductId))
     );
+    const activeNiche = (state.config.preferredResearchNiche || '').trim();
     const hasUnusedRealProduct = state.productCatalog.some(
       (p) =>
         p.researchSource &&
@@ -1208,7 +1225,8 @@ class OfficeOrchestrator {
         (!useRealUpload || Boolean(p.tiktokProductId)) &&
         (p.promotionCount ?? 0) === 0 &&
         !(p.tiktokProductId && doneIds.has(p.tiktokProductId.trim())) &&
-        !doneKeys.has(canonicalProductKey(p.productName, p.tiktokProductId))
+        !doneKeys.has(canonicalProductKey(p.productName, p.tiktokProductId)) &&
+        (!activeNiche || matchesProductNiche(p, activeNiche))
     );
 
     if (
@@ -1217,7 +1235,7 @@ class OfficeOrchestrator {
       state.config.autoResearchTikTok !== false &&
       (useRealVideo || useRealUpload)
     ) {
-      const researchRes = await this.runRealTikTokResearch();
+      const researchRes = await this.runRealTikTokResearch(activeNiche || undefined);
       if (!researchRes.ok) {
         this.pushReminder({
           severity: 'action',
@@ -1252,21 +1270,61 @@ class OfficeOrchestrator {
     const product = this.pickProduct(cycleNumber);
     const targetPlatform = this.pickTargetPlatform(state, cycleNumber);
 
-    // If manual product lacks a locked Showcase ID, check if it matches any synced TikTok Showcase item in catalog
+    // If manual/marketplace product lacks a locked Showcase ID, match synced Showcase ONLY by exact URL ID or strict brand+name overlap
     let matchedShowcaseId = product.tiktokProductId;
     let matchedShowcaseTitle = product.tiktokShowcaseTitle;
     if (!matchedShowcaseId && product.productName) {
+      const stopWords = new Set([
+        'set',
+        'paket',
+        'promo',
+        'exclusive',
+        'original',
+        'murah',
+        'terlaris',
+        'viral',
+        'mini',
+        'pro',
+        'plus',
+        'max',
+        'bundle',
+        'combo',
+        'free',
+        'gratis',
+        'resmi',
+        'official',
+        'new',
+        'super',
+        'premium',
+        'serbaguna',
+        'multifungsi',
+        '2in1',
+        '3in1',
+        '4in1',
+        '5in1',
+        '10pcs',
+        'pcs',
+        'isi',
+        'alat',
+        'bahan',
+        'untuk',
+        'dengan',
+      ]);
       const words = product.productName
         .toLowerCase()
         .replace(/[^\p{L}\p{N}\s]/gu, ' ')
         .split(/\s+/)
-        .filter((w) => w.length >= 3);
-      const urlIdMatch = product.productUrl?.match(/(\d{15,22})/)?.[1];
+        .filter((w) => w.length >= 3 && !stopWords.has(w));
+      const urlIds = extractProductIdsFromUrl(product.productUrl);
       const match = state.productCatalog.find((cand) => {
         if (!cand.tiktokProductId) return false;
-        if (urlIdMatch && cand.tiktokProductId === urlIdMatch) return true;
+        if (urlIds.includes(cand.tiktokProductId)) return true;
+        if (words.length < 2) return false;
         const hay = `${cand.productName} ${cand.tiktokShowcaseTitle || ''}`.toLowerCase();
-        return words.length >= 2 && words.filter((w) => hay.includes(w)).length >= 2;
+        const leadWord = words[0];
+        if (!hay.includes(leadWord)) return false;
+        const hits = words.filter((w) => hay.includes(w)).length;
+        return hits >= Math.max(3, Math.ceil(words.length * 0.65));
       });
       if (match) {
         matchedShowcaseId = match.tiktokProductId;
@@ -1296,6 +1354,8 @@ class OfficeOrchestrator {
     const job: VideoJob = {
       id: uid('vid'),
       cycleNumber,
+      batchIndex: (state.activeBatchProcessed ?? 0) + 1,
+      batchTotal: Math.max(1, state.activeBatchTotal ?? 1),
       productName: product.productName,
       category: product.category,
       sourcePlatform: product.sourcePlatform,
@@ -2549,6 +2609,8 @@ class OfficeOrchestrator {
           tiktokProductQuery: job.tiktokProductQuery || job.productName,
           productUrl: job.productUrl,
           durationSec: job.durationSec,
+          batchIndex: job.batchIndex,
+          batchTotal: job.batchTotal,
           skipStateWrite: true,
         },
         240_000

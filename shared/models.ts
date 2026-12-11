@@ -133,3 +133,359 @@ export function formatIdr(amount: number): string {
     maximumFractionDigits: 0,
   }).format(amount);
 }
+
+export interface ResearchNichePreset {
+  id: string;
+  label: string;
+  searchQueries: string[];
+  keywords: string[];
+  excludeKeywords?: string[];
+}
+
+export const RESEARCH_NICHES: ResearchNichePreset[] = [
+  {
+    id: '',
+    label: 'Semua Lagi Laris',
+    searchQueries: [],
+    keywords: [],
+  },
+  {
+    id: 'furniture rumah minimalis estetik',
+    label: 'Furniture & Rumah',
+    searchQueries: [
+      'rak lemari meja minimalis estetik',
+      'organizer penyimpanan kamar rumah',
+      'meja lipat nakas tempat tidur estetik',
+      'lemari plastik portable troli dapur',
+      'hanger jemuran baju sprei karpet minimalis',
+      'kotak penyimpanan storage serbaguna estetik',
+    ],
+    keywords: [
+      'furniture',
+      'furnitur',
+      'rak',
+      'lemari',
+      'wardrobe',
+      'cabinet',
+      'meja',
+      'kursi',
+      'sofa',
+      'bean bag',
+      'nakas',
+      'laci',
+      'troli',
+      'organizer',
+      'penyimpanan',
+      'storage',
+      'kotak simpan',
+      'sprei',
+      'selimut',
+      'gorden',
+      'karpet',
+      'cermin',
+      'jemuran',
+      'hanger',
+      'gantungan baju',
+      'sapu',
+      'pel',
+      'keset',
+      'perlengkapan rumah',
+    ],
+    excludeKeywords: ['skincare', 'serum', 'liptint', 'lipstick', 'daster', 'mukena', 'kipas', 'panci', 'wajan', 'wok'],
+  },
+  {
+    id: 'alat dapur praktis viral',
+    label: 'Alat Dapur',
+    searchQueries: [
+      'alat dapur masak praktis viral',
+      'panci wajan chopper rice cooker',
+      'blender mini frother pisau dapur set',
+      'tumbler thermos botol minum stainless',
+      'wadah makanan kotak makan kedap udara',
+      'air fryer teko listrik kompor portable',
+    ],
+    keywords: [
+      'dapur',
+      'kitchen',
+      'kitchenware',
+      'masak',
+      'cookware',
+      'panci',
+      'wajan',
+      'wok',
+      'pan',
+      'grill',
+      'blender',
+      'chopper',
+      'juicer',
+      'mixer',
+      'frother',
+      'rice cooker',
+      'magic com',
+      'slow cooker',
+      'pisau',
+      'talenan',
+      'oil pot',
+      'saringan',
+      'spatula',
+      'sendok',
+      'piring',
+      'gelas',
+      'tumbler',
+      'mug',
+      'thermos',
+      'thermal',
+      'botol minum',
+      'teko',
+      'air fryer',
+      'oven',
+      'kompor',
+      'kotak makan',
+      'lunch box',
+      'food container',
+      'food cabinet',
+      'electronic dapur',
+      'elektronik dapur',
+    ],
+  },
+  {
+    id: 'skincare kecantikan viral',
+    label: 'Skincare & Beauty',
+    searchQueries: [
+      'skincare serum sunscreen viral',
+      'liptint cushion kecantikan viral',
+      'peeling serum niacinamide brightening viral',
+      'moisturizer toner cleanser wajah glowing',
+      'bedak maskara eyebrow lip cream viral',
+      'parfum wanita body lotion hair dryer',
+    ],
+    keywords: [
+      'skincare',
+      'kecantikan',
+      'beauty',
+      'serum',
+      'peeling',
+      'toner',
+      'moisturizer',
+      'pelembab',
+      'sunscreen',
+      'sunblock',
+      'cleanser',
+      'facial',
+      'sabun muka',
+      'masker wajah',
+      'sheet mask',
+      'niacinamide',
+      'retinol',
+      'salicylic',
+      'pdrn',
+      'brightening',
+      'glowing',
+      'acne',
+      'jerawat',
+      'liptint',
+      'lip tint',
+      'lipstick',
+      'lipgloss',
+      'lip cream',
+      'cushion',
+      'foundation',
+      'bedak',
+      'maskara',
+      'eyebrow',
+      'blush',
+      'eyeshadow',
+      'parfum',
+      'body lotion',
+      'bodycare',
+      'catokan',
+      'hair dryer',
+      'hairdryer',
+      'perawatan kulit',
+    ],
+  },
+  {
+    id: 'aksesoris hp gadget unik',
+    label: 'Gadget & HP',
+    searchQueries: [
+      'aksesoris hp gadget unik',
+      'powerbank tws tripod phone holder hp',
+      'earphone headset bluetooth wireless viral',
+      'fast charger kabel type c magsafe hp',
+      'fan cooler hp gaming sarung jempol hp',
+      'speaker bluetooth keyboard wireless smartwatch',
+    ],
+    keywords: [
+      'gadget',
+      'hp',
+      'handphone',
+      'smartphone',
+      'ponsel',
+      'iphone',
+      'android',
+      'samsung',
+      'xiaomi',
+      'oppo',
+      'vivo',
+      'realme',
+      'aksesoris hp',
+      'aksesoris handphone',
+      'aksesoris komputer',
+      'gaming',
+      'sarung jempol',
+      'case hp',
+      'casing',
+      'tempered glass',
+      'charger',
+      'adapter',
+      'fast charging',
+      'kabel data',
+      'usb',
+      'type-c',
+      'type c',
+      'lightning',
+      'powerbank',
+      'power bank',
+      'magsafe',
+      'tws',
+      'earphone',
+      'earbuds',
+      'headset',
+      'headphone',
+      'soundbar',
+      'speaker',
+      'audio',
+      'bluetooth',
+      'wireless',
+      'holder',
+      'phone holder',
+      'stand hp',
+      'tripod',
+      'tongsis',
+      'selfie',
+      'gimbal',
+      'stabilizer',
+      'ring light',
+      'mic',
+      'microphone',
+      'smartwatch',
+      'smart watch',
+      'cooler hp',
+      'fan cooler',
+      'pendingin hp',
+      'kipas mini',
+      'kipas portable',
+      'kipas lipat',
+      'keyboard',
+      'mouse',
+      'webcam',
+      'stylus',
+      'otg',
+      'hub',
+      'monitor',
+      'led bar',
+    ],
+    excludeKeywords: [
+      'panci',
+      'wajan',
+      'wok',
+      'chopper',
+      'rice cooker',
+      'lemari',
+      'daster',
+      'mukena',
+      'skincare',
+      'lampu camping',
+      'lampu emergency',
+      'solar panel',
+      'lentera',
+    ],
+  },
+];
+
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasWholeToken(haystack: string, phrase: string): boolean {
+  const escaped = escapeRegexLiteral(phrase.trim().toLowerCase());
+  if (!escaped) return false;
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(haystack);
+}
+
+export function getResearchNichePreset(niche?: string): ResearchNichePreset | undefined {
+  const trimmed = (niche || '').trim().toLowerCase();
+  if (!trimmed) return undefined;
+  return RESEARCH_NICHES.find((n) => n.id.toLowerCase() === trimmed || n.label.toLowerCase() === trimmed);
+}
+
+export interface ProductNicheCandidate {
+  productName?: string;
+  category?: string;
+  tiktokShowcaseTitle?: string;
+  tiktokProductQuery?: string;
+}
+
+export function scoreProductNicheMatch(product: ProductNicheCandidate, niche?: string): number {
+  const trimmed = (niche || '').trim();
+  if (!trimmed) return 0;
+
+  const haystack = [
+    product.productName || '',
+    product.category || '',
+    product.tiktokShowcaseTitle || '',
+    product.tiktokProductQuery || '',
+  ]
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+  if (!haystack) return 0;
+
+  const preset = getResearchNichePreset(trimmed);
+  if (preset && preset.keywords.length > 0) {
+    if (preset.excludeKeywords?.some((ex) => hasWholeToken(haystack, ex))) {
+      return 0;
+    }
+    let hits = 0;
+    for (const kw of preset.keywords) {
+      if (hasWholeToken(haystack, kw)) hits += 1;
+    }
+    return hits;
+  }
+
+  const tokens = trimmed
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+  let hits = 0;
+  for (const tok of tokens) {
+    if (hasWholeToken(haystack, tok)) hits += 1;
+  }
+  return hits;
+}
+
+export function matchesProductNiche(product: ProductNicheCandidate, niche?: string): boolean {
+  if (!(niche || '').trim()) return true;
+  return scoreProductNicheMatch(product, niche) > 0;
+}
+
+/**
+ * Extract ByteDance / TikTok Shop numeric product IDs (typically 19 digits starting with 17...)
+ * from a Tokopedia or TikTok Shop URL path, ignoring query params like search_id/whid.
+ */
+export function extractProductIdsFromUrl(url?: string): string[] {
+  if (!url) return [];
+  const pathOnly = url.split('?')[0].split('#')[0];
+  const matches = pathOnly.match(/\b17\d{15,21}\b/g) || [];
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const id of matches) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      unique.push(id);
+    }
+  }
+  return unique;
+}

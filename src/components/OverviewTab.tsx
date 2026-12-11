@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type {
   OfficeRuntimeState,
   ProductSeed,
@@ -6,7 +6,13 @@ import type {
   VideoJob,
   WorkerNodeId,
 } from '../../shared/types';
-import { formatIdr } from '../../shared/models';
+import {
+  formatIdr,
+  getResearchNichePreset,
+  matchesProductNiche,
+  RESEARCH_NICHES,
+  scoreProductNicheMatch,
+} from '../../shared/models';
 import { apiRequest } from '../lib/api';
 import {
   AlertCircle,
@@ -61,14 +67,6 @@ interface ReadinessLite {
   telegramProfiles?: Array<{ id: string; label?: string; authMode?: 'telegram_web' | 'bot_token'; profileDir?: string; hasSession: boolean; telegramLoggedIn?: boolean; isOpen?: boolean; isLocked?: boolean; hasBotToken: boolean }>;
 }
 
-const RESEARCH_NICHES: Array<{ id: string; label: string }> = [
-  { id: '', label: 'Semua Lagi Laris' },
-  { id: 'furniture rumah minimalis estetik', label: 'Furniture & Rumah' },
-  { id: 'alat dapur praktis viral', label: 'Alat Dapur' },
-  { id: 'skincare kecantikan viral', label: 'Skincare & Beauty' },
-  { id: 'aksesoris hp gadget unik', label: 'Gadget & HP' },
-];
-
 function formatUserFriendlyNote(raw: string, isSimpleMode: boolean): string {
   const noAnsi = raw.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim();
   if (!isSimpleMode) return noAnsi;
@@ -98,7 +96,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   const isSimpleMode = (state.config.uiExperienceMode ?? 'simple') !== 'pro';
 
   const [sourceMode, setSourceMode] = useState<'auto_research' | 'custom_product'>('auto_research');
-  const [selectedNiche, setSelectedNiche] = useState('');
+  const [selectedNiche, setSelectedNiche] = useState(state.config.preferredResearchNiche ?? '');
+  const lastNicheInteractionAtRef = useRef(0);
   const [batchCount, setBatchCount] = useState<number>(1);
 
   const [prodName, setProdName] = useState('');
@@ -191,6 +190,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       cancelled = true;
     };
   }, [state.jobs.length, state.metrics.videosCompleted, state.config.maxSavedUploadedVideos]);
+
+  useEffect(() => {
+    if (Date.now() - lastNicheInteractionAtRef.current < 3000) return;
+    if (typeof state.config.preferredResearchNiche === 'string') {
+      setSelectedNiche(state.config.preferredResearchNiche);
+    }
+  }, [state.config.preferredResearchNiche]);
 
   const readFileAsDataUrl = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -834,8 +840,21 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     }
   };
 
-  const handleRunRealResearch = async () => {
+  const handleSelectNiche = (nicheId: string) => {
+    lastNicheInteractionAtRef.current = Date.now();
+    setSelectedNiche(nicheId);
+    setSelectedResearchIds([]);
+    setSelectionNotice(null);
+    void apiRequest('/api/config', {
+      method: 'PATCH',
+      body: JSON.stringify({ preferredResearchNiche: nicheId }),
+    }).catch(() => {});
+  };
+
+  const handleRunRealResearch = async (overrideNiche?: string) => {
     if (researching) return;
+    const nicheToRun = typeof overrideNiche === 'string' ? overrideNiche : selectedNiche;
+    lastNicheInteractionAtRef.current = Date.now();
     setResearching(true);
     setResearchFeedback(null);
     try {
@@ -846,7 +865,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         message?: string;
       }>('/api/research/tiktok-real', {
         method: 'POST',
-        body: JSON.stringify({ niche: selectedNiche }),
+        body: JSON.stringify({ niche: nicheToRun }),
       });
       setResearchFeedback({
         type: 'success',
@@ -1113,15 +1132,22 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   const activeJob =
     state.jobs.find((j) => j.id === state.activeJobId) ?? state.jobs[0] ?? null;
   const completedJobs = state.jobs.filter((j) => j.status === 'completed');
-  const realResearchedProducts = state.productCatalog
-    .filter((p) => p.researchSource && p.researchSource !== 'sample')
+  const activeNichePreset = getResearchNichePreset(selectedNiche);
+  const allRealResearchedProducts = state.productCatalog.filter(
+    (p) => p.researchSource && p.researchSource !== 'sample'
+  );
+  const realResearchedProducts = allRealResearchedProducts
+    .filter((p) => !selectedNiche || matchesProductNiche(p, selectedNiche))
     .sort((a, b) => {
       const scoreCard = (p: ProductSeed) =>
-        (p.tiktokProductId ? 1000 : 0) +
+        (selectedNiche ? scoreProductNicheMatch(p, selectedNiche) * 400 : 0) +
+        (p.tiktokProductId ? (selectedNiche ? 250 : 1000) : 0) +
         ((p.promotionCount ?? 0) === 0 ? 300 : -200) +
         (p.weeklyTrendStatus === 'green_rising' ? 90 : p.isSaturated ? -75 : 0) +
         (p.weeklyGrowthScore ?? p.trendScore);
-      return scoreCard(b) - scoreCard(a);
+      const diff = scoreCard(b) - scoreCard(a);
+      if (diff !== 0) return diff;
+      return (Date.parse(b.fetchedAt || '') || 0) - (Date.parse(a.fetchedAt || '') || 0);
     });
   const visibleResearchedProducts = realResearchedProducts.slice(0, showAllResearch ? 18 : 6);
   const selectedVisibleItems = visibleResearchedProducts
@@ -1552,7 +1578,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     >
                       {openingBrowser ? 'Membuka...' : activeTiktokLoggedIn ? 'Buka Chrome TikTok' : 'Login Chrome TikTok'}
                     </button>
-                    {activeTiktokLoggedIn && (
+                    {activeTiktokAcc && (
                       <button
                         type="button"
                         disabled={checkingTiktokHandle}
@@ -1560,7 +1586,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                         className="inline-flex whitespace-nowrap items-center gap-1 rounded border border-[#e2ddd3] bg-white px-2 py-1 text-[11px] font-medium text-[#57544e] hover:border-[#d94e28] hover:text-[#d94e28] disabled:opacity-50 dark:border-[#2d2a26] dark:bg-[#191816] dark:text-[#a39e94]"
                       >
                         <RefreshCw className={`h-2.5 w-2.5 ${checkingTiktokHandle ? 'animate-spin' : ''}`} aria-hidden="true" />
-                        {checkingTiktokHandle ? 'Cek...' : 'Cek Username'}
+                        {checkingTiktokHandle ? 'Cek...' : activeTiktokLoggedIn ? 'Cek Username' : 'Cek Sesi'}
                       </button>
                     )}
                     {activeTiktokLoggedIn && (
@@ -2088,7 +2114,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                 <button
                   key={n.id || 'all'}
                   type="button"
-                  onClick={() => setSelectedNiche(n.id)}
+                  onClick={() => handleSelectNiche(n.id)}
                   className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
                     selectedNiche === n.id
                       ? 'bg-[#141413] text-white dark:bg-[#f4f2ed] dark:text-[#111110]'
@@ -2627,9 +2653,24 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       <section className="rounded-lg border border-[#e2ddd3] bg-white p-4 space-y-3 dark:border-[#2d2a26] dark:bg-[#191816]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-[#141413] dark:text-[#f4f2ed]">
-              Produk Laris Hasil Riset TikTok ({realResearchedProducts.length})
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-[#141413] dark:text-[#f4f2ed]">
+                Produk Laris Hasil Riset TikTok ({realResearchedProducts.length}
+                {selectedNiche ? ` / ${allRealResearchedProducts.length}` : ''})
+              </h3>
+              {selectedNiche && (
+                <span className="inline-flex items-center gap-1 rounded bg-[#141413] px-2 py-0.5 text-[10px] font-semibold text-white dark:bg-[#f4f2ed] dark:text-[#111110]">
+                  Filter: {activeNichePreset?.label || selectedNiche}
+                  <button
+                    type="button"
+                    onClick={() => handleSelectNiche('')}
+                    className="ml-1 underline opacity-80 hover:opacity-100"
+                  >
+                    Semua
+                  </button>
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-[#57544e] dark:text-[#a39e94]">
               Prioritas tren 7 hari naik (hijau), pertumbuhan &gt; jumlah kreator, &amp; produk baru. Centang nomor produk yang ingin diedit saja (mis. #1, #3, #5).
             </p>
@@ -2839,8 +2880,39 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             })}
           </div>
         ) : (
-          <div className="rounded-md border border-dashed border-[#d5cfc4] bg-[#f6f4ef] p-3 text-xs text-[#57544e] dark:border-[#2d2a26] dark:bg-[#111110] dark:text-[#a39e94]">
-            Belum ada data riset TikTok tersimpan. Klik <strong>Cari Produk Laris Sekarang</strong> atau langsung tekan tombol <strong>Mulai Riset & Upload Otomatis</strong>.
+          <div className="rounded-md border border-dashed border-[#d5cfc4] bg-[#f6f4ef] p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#57544e] dark:border-[#2d2a26] dark:bg-[#111110] dark:text-[#a39e94]">
+            <span>
+              {selectedNiche ? (
+                <>
+                  Belum ada produk kategori{' '}
+                  <strong>{activeNichePreset?.label || selectedNiche}</strong> di daftar riset tersimpan.
+                </>
+              ) : (
+                <>
+                  Belum ada data riset TikTok tersimpan. Klik <strong>Cari Produk Laris Sekarang</strong> atau langsung tekan tombol{' '}
+                  <strong>Mulai Riset &amp; Upload Otomatis</strong>.
+                </>
+              )}
+            </span>
+            {selectedNiche && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={researching}
+                  onClick={() => void handleRunRealResearch(selectedNiche)}
+                  className="rounded bg-[#d94e28] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#bf401e] disabled:opacity-50"
+                >
+                  Cari Produk {activeNichePreset?.label || selectedNiche} Sekarang
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectNiche('')}
+                  className="rounded border border-[#d5cfc4] px-2.5 py-1 text-[11px] font-medium hover:text-[#141413] dark:border-[#2d2a26]"
+                >
+                  Lihat Semua Kategori
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>
